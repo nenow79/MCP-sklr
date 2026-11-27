@@ -1,0 +1,40 @@
+---
+type: Specification
+title: Delegacja do zewnętrznego workera — propozycja v1
+description: Projekt kontraktu karty zlecenia i pochodzenia próśb o zgodę.
+status: draft
+tags: [sklr, delegation, approvals, sqlite]
+---
+# Delegacja do zewnętrznego workera — propozycja v1
+
+## Cel i zakres
+
+Panel sklr pokazuje zlecenie od momentu zatwierdzonego startu oraz wiarygodne powiązanie prośby workera o zgodę z tym zleceniem. `delegate` i aico nadal odpowiadają za brief, model, budżet, Px, proces i raport. sklr nie importuje aico, nie uruchamia arbitralnej komendy na żądanie modelu i nie pobiera automatycznie pełnej historii ani raportów workera.
+
+Uzupełnia [kontrakt plików i zatwierdzeń](files-and-approvals.md). Nie zmienia WorkSession, autopilota, roots, retencji zadań ani reguł panelu. Etykieta jest informacją audytową, nie uprawnieniem do zapisu, obejścia pauzy, zaufania lub zatwierdzenia.
+
+## Tożsamość i stan zlecenia
+
+- Serwer wiąże zlecenie z konkretnym zatwierdzonym zadaniem startowym i bieżącym zakresem sesji. Rekord startu powstaje po przejściu bramki wykonania, nie z samej prośby modelu. Klient nie może sam przypisać sobie identyfikatora, etykiety ani cudzego zadania startowego.
+- Karta sklr pokazuje identyfikator, nazwę workera, fazę, ostatnią aktualizację oraz zużycie tokenów, jeśli zgłoszono je jako metrykę. Nie pokazuje procentu ukończenia. Faza czekania na zgodę i odnośnik do prośby wynikają z kolejki sklr, nie z dowolnego ID zgłoszonego przez workera. Nieaktualny stan nie jest dowodem sukcesu. Dane pochodzące od klienta renderować jako tekst i ograniczyć ich rozmiar.
+
+### Transport v1 — propozycja do odbioru
+
+- Wyłącznie jawnie włączony przez użytkownika adapter do przypiętej wersji launchera. Sama nazwa `delegate`, argumenty modelu, deklaracja skilla ani jego wcześniejsze zaufanie nie wystarczają. Tryb oznaczony wymaga osobnego ręcznego Allow dla startu. Bez zatwierdzonego uruchomienia nie powstaje karta ani poświadczenie. Niezgodna wersja wskazanego launchera blokuje start w tym trybie.
+- Po sprawdzeniu decyzji i aktualnej sesji sklr nadaje własny identyfikator zlecenia oraz losowe poświadczenie. Identyfikator sklr nie zastępuje lokalnego `job_id` aico; transport nie przyjmuje dowolnego identyfikatora klienta jako źródła etykiety. Poświadczenie trafia do prywatnego środowiska zatwierdzonego launchera, a launcher przekazuje je wyłącznie procesowi workera, nie Px. Worker usuwa je ze środowiska po odczycie i podaje tylko w nagłówku klienta do przypiętego lokalnego endpointu workera, bez proxy i przekierowań. Bez sekretu w briefie, argumentach procesu, URL, narzędziach modelu, logach, stdout, podglądzie zgody ani SQLite. Ten mechanizm nie izoluje od złośliwego kodu działającego z tymi samymi uprawnieniami systemowymi; chroni przed przypisywaniem etykiet przez treść modelu i pomyleniem zleceń.
+- Worker wysyła poświadczenie przy każdym lokalnym żądaniu MCP, ponieważ aico otwiera kolejne połączenia. Endpoint workera odrzuca brak, błędne, wygasłe lub cofnięte poświadczenie bez przejścia na zwykły tryb. Aico nie ponawia odrzuconego żądania przez zwykły endpoint. Zwykły endpoint nie przyznaje etykiety workera. Nie ograniczamy w ten sposób lokalnych procesów, które już mają dostęp do zwykłego endpointu.
+- W RAM trzymaj powiązanie poświadczenia z serwerowym ID, zadaniem startowym, etykietą i zakresem sesji. Wygaszenie według monotonicznego zegara; koniec pracy, cofnięcie powiązania i restart unieważniają je bez wznowienia lub ponowienia. Po zmianie zakresu lub pauzie worker nie może składać nowych próśb; rejestr nie zastępuje istniejących bramek przy przyjęciu zadania ani przy zapisie. Nie przenosi zgody głównego agenta ani jego budżetu autopilota na workera.
+- Przy przyjęciu prośby `TaskManager` używa pochodzenia wyłącznie z uwierzytelnionego kontekstu serwera. Weryfikacja przynależności i aktualności przy zgłoszeniu oraz zapis zadania z pochodzeniem muszą mieć jednoznaczną kolejność względem cofnięcia powiązania; nie wystarczy sprawdzenie nagłówka na początku żądania. Etykieta nie zmienia zasad decyzji w panelu.
+
+## Historia i zgodność SQLite
+
+- Trwałe pochodzenie zapisujemy jako osobny rekord w `task_origins` w tej samej bazie co zadania, identyfikowany przez `task_id`; zapis nowego zadania workera i jego pochodzenia ma być atomowy. Brak trwałego powiązania klienta ze zleceniem nie może pozostawić wykonywalnego zadania opisanego jako zweryfikowane.
+- Wyłącznie addytywne utworzenie nowej tabeli, idempotentne; bez `ALTER` tabeli `tasks`, przepisywania jej rekordów, backfillu i Alembica. Nie dodawać pól do wyniku używanego przez starsze `SELECT * FROM tasks` / `Task(**d)`. Stare rekordy i prośby bez wiarygodnego źródła pokazujemy jako „Nieoznaczone”; „Agent główny” tylko jeśli serwer umie to potwierdzić. Dane źródłowe przechowują minimum potrzebne do historii, bez sekretów i briefów.
+- Retencja nowych powiązań nie może usuwać zadań. Uwzględnić osierocone powiązania po retencji starszego sklr. Restart nie odtwarza aktywnych delegacji; istniejące reguły `interrupted` pozostają.
+
+## Etapy i kryteria odbioru
+
+1. **Magazyn i zgodność:** test przed implementacją na tymczasowej bazie starego schematu z przykładowymi decyzjami i rekordami; sprawdzić zachowanie ID, treści, decyzji i statusów podczas inicjalizacji magazynu, idempotencję, atomowość zapisu i odczyt istniejących rekordów wcześniejszą wersją. Test restartu runtime jest odrębny (aktywne zadania mogą przejść w `interrupted`).
+2. **Rejestr i transport:** najpierw testy izolowanego rejestru z atrapą zegara: dwa niezależne zlecenia, nieznane poświadczenie, wygaśnięcie, cofnięcie i nowy rejestr po restarcie. Potem testy adapterów na atrapach bez uruchamiania BMF ani Px: brak zgody lub niezgodna wersja nie dostają poświadczenia, klient nie może podmienić pochodzenia, endpoint workera nie ma fallbacku, pauza/cofnięcie nie zostawiają okna przy przyjęciu, sekret nie wchodzi w logi i dane zadań, a zwykłe ręczne zgody zachowują działanie.
+3. **Panel:** karta staje się widoczna po dopuszczeniu startu bez dodatkowego wywołania BMF, wskazuje oczekującą zgodę i końcową fazę; etykieta zapisanej prośby przetrwa restart. Dotychczasowe zgody i widok historii działają także bez workera.
+4. **Odbiór i wdrożenie:** najpierw testy na atrapach, potem próba aktualizacji i powrotu do starszej wersji na spójnej lokalnej kopii SQLite WAL, poza repozytorium. Backup przez mechanizm SQLite lub po bezpiecznym zamknięciu serwera, nie samotna kopia otwartego `tasks.db`. Osobno uzgodnić backup, restart i smoke na Windows przy pustej kolejce aktywnych zadań. Nie uznawać testów na kopii za wdrożenie.

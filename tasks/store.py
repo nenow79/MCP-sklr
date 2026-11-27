@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     sensitive INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE TABLE IF NOT EXISTS task_origins (
+    task_id INTEGER PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    worker_label TEXT NOT NULL
+);
 """
 
 
@@ -124,16 +129,30 @@ class TaskStore:
         if unknown:
             raise ValueError(f"Nieznane pola zadania: {sorted(unknown)}")
 
-    def create(self, **fields: Any) -> Task:
+    def create(self, *, origin: Optional[Dict[str, str]] = None, **fields: Any) -> Task:
+        """Zapisuje zadanie i opcjonalne pochodzenie ustalone przez serwer."""
         self._check_fields(fields)
+        origin_values = None
+        if origin is not None:
+            if set(origin) != {"job_id", "worker_label"}:
+                raise ValueError("Nieprawidłowe pola pochodzenia zadania.")
+            job_id, worker_label = origin["job_id"], origin["worker_label"]
+            if not all(isinstance(value, str) and value.strip() for value in (job_id, worker_label)):
+                raise ValueError("Nieprawidłowe wartości pochodzenia zadania.")
+            origin_values = (job_id, worker_label)
         fields.setdefault("created_at", now_iso())
         fields.setdefault("status", TaskStatus.QUEUED)
         cols = list(fields)
         sql = "INSERT INTO tasks ({}) VALUES ({})".format(
             ", ".join(cols), ", ".join("?" for _ in cols))
         with self._lock:
-            cur = self._conn.execute(sql, [_encode(c, fields[c]) for c in cols])
-            self._conn.commit()
+            with self._conn:
+                cur = self._conn.execute(sql, [_encode(c, fields[c]) for c in cols])
+                if origin_values is not None:
+                    self._conn.execute(
+                        "INSERT INTO task_origins (task_id, job_id, worker_label) VALUES (?, ?, ?)",
+                        (cur.lastrowid, *origin_values),
+                    )
             return self.get(cur.lastrowid)
 
     def update(self, task_id: int, **fields: Any) -> Task:
