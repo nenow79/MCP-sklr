@@ -1,7 +1,8 @@
-"""Restricted MCP app for authenticated worker file proposals."""
+"""Restricted MCP app for authenticated worker file proposals and their status."""
 from contextvars import ContextVar
 
 from fastmcp import FastMCP
+from pydantic import StrictInt
 from starlette.middleware import Middleware
 
 from server.edit_tools import create_file_impl
@@ -60,6 +61,18 @@ def attach_worker_mcp(normal_app, *, integration, controller, manager, roots,
         submission = _WorkerSubmission(manager, token, origin.start_task_id, root)
         return create_file_impl(roots, submission, transaction, filepath, content,
                                 overwrite, root, description, after_write=after_write)
+
+    @worker.tool
+    def get_task(task_id: StrictInt) -> dict:
+        """Read the status of your own file write. Only done confirms the write."""
+        token = credential.get()
+        origin = authenticate(token)
+        if origin is not None:
+            status = manager.get_worker_write_status(token, start_task_id=origin.start_task_id,
+                                                     task_id=task_id)
+            if status is not None:
+                return {'success': True, 'data': {'task_id': task_id, 'status': status.value}}
+        return {'success': False, 'error': 'Zadanie zapisu niedostępne dla workera.'}
 
     def bind_credential(app):
         async def wrapped(scope, receive, send):

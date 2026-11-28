@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastmcp import FastMCP
-from starlette.testclient import TestClient
+from httpx2 import ASGITransport, AsyncClient
 
 from config_store import ConfigStore
 from roots import MODE_RW, Zones
@@ -19,8 +19,13 @@ from tasks.session_store import SessionStore
 from tasks.store import TaskStore
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'invalid_token', 'other_root', 'disabled'])
-def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatch, scenario):
+@pytest.mark.anyio
+@pytest.mark.parametrize('anyio_backend', ['asyncio'])
+@pytest.mark.parametrize('scenario', [
+    'valid', 'invalid_token', 'other_root', 'disabled',
+    'done', 'failed', 'rejected', 'revoked', 'expired', 'paused', 'isolation',
+])
+async def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatch, scenario, anyio_backend):
     from server.worker_mcp import attach_worker_mcp
 
     project, other, central = (tmp_path / name for name in ('project', 'other', 'central'))
@@ -39,7 +44,8 @@ def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatch, sce
         session = sessions.create(['project', 'other'])
         controller = SessionController(sessions)
         controller.bind(session.id, session.revision)
-        registry = WorkerRegistry()
+        now = [0.0]
+        registry = WorkerRegistry(clock=lambda: now[0])
         integration = SimpleNamespace(enabled=True, registry=registry)
         manager = TaskManager(store, ApprovalService(), session_controller=controller,
                               worker_queue_start=integration)
@@ -70,12 +76,85 @@ def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatch, sce
         rpc = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                'params': {'name': 'create_file', 'arguments': {
                    'root': root, 'filepath': 'clock.html', 'content': '<p>Clock</p>'}}}
-        with TestClient(app, base_url='http://127.0.0.1') as client:
-            response = client.post('/worker/mcp', headers=headers, json=rpc)
-            normal_response = client.post('/mcp', headers={'Accept': headers['Accept']}, json={
+        async with (
+            normal_app.router.lifespan_context(normal_app),
+            AsyncClient(transport=ASGITransport(app=app), base_url='http://127.0.0.1') as client,
+        ):
+            response = await client.post('/worker/mcp', headers=headers, json=rpc)
+            normal_response = await client.post('/mcp', headers={'Accept': headers['Accept']}, json={
                 'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'ping'}})
             assert normal_response.status_code == 200
             assert normal_response.json()['result']['content'][0]['text'] == 'normal MCP'
+            target = project / 'clock.html'
+            if scenario in {'done', 'failed', 'rejected', 'revoked', 'expired', 'paused', 'isolation'}:
+                task_id = response.json()['result']['structuredContent']['data']['task_id']
+
+                async def query(task_id, token=issued.token):
+                    return await client.post('/worker/mcp', headers={
+                        **headers, 'Authorization': f'Bearer {token}',
+                    }, json={
+                        'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                        'params': {'name': 'get_task', 'arguments': {'task_id': task_id}},
+                    })
+
+                async def status(expected):
+                    assert (await query(task_id)).json()['result']['structuredContent'] == {
+                        'success': True, 'data': {'task_id': task_id, 'status': expected},
+                    }
+
+                await status('awaiting_approval')
+                assert not target.exists()
+                if scenario == 'isolation':
+                    listed = await client.post('/worker/mcp', headers=headers, json={
+                        'jsonrpc': '2.0', 'id': 4, 'method': 'tools/list',
+                    })
+                    assert {tool['name'] for tool in listed.json()['result']['tools']} == {
+                        'create_file', 'get_task',
+                    }
+                    other_worker = registry.issue(start_task_id=start.id, worker_label='DeepSeek Flash',
+                                                  scope=scope, ttl_seconds=60, root_alias='project')
+                    missing = (await query(task_id + 100)).json()['result']['structuredContent']
+                    assert missing['success'] is False
+                    assert (await query(task_id, other_worker.token)).json()['result']['structuredContent'] == missing
+                    assert (await query(start.id)).json()['result']['structuredContent'] == missing
+                    ordinary = store.create(kind='file_write', payload={'root': 'project'})
+                    sessions.link_task(session.id, ordinary.id, session.revision)
+                    assert (await query(ordinary.id)).json()['result']['structuredContent'] == missing
+                    assert (await query(2**63)).json()['result']['structuredContent'] == missing
+                    wrong_root = store.create(
+                        kind='file_write', payload={'root': 'other'},
+                        origin={'job_id': issued.job_id, 'worker_label': 'DeepSeek Flash'},
+                    )
+                    sessions.link_task(session.id, wrong_root.id, session.revision)
+                    assert (await query(wrong_root.id)).json()['result']['structuredContent'] == missing
+                    wrong_session = store.create(
+                        kind='file_write', payload={'root': 'project'},
+                        origin={'job_id': issued.job_id, 'worker_label': 'DeepSeek Flash'},
+                    )
+                    assert (await query(wrong_session.id)).json()['result']['structuredContent'] == missing
+                elif scenario in {'revoked', 'expired', 'paused'}:
+                    if scenario == 'revoked':
+                        registry.revoke(issued.job_id)
+                    elif scenario == 'expired':
+                        now[0] = 60
+                    else:
+                        controller.request_pause(session.revision)
+                    assert (await query(task_id)).status_code == 401
+                    assert not target.exists()
+                elif scenario == 'rejected':
+                    manager.resolve_approval(task_id, 'deny')
+                    await status('rejected')
+                    assert not target.exists()
+                else:
+                    if scenario == 'failed':
+                        target.write_text('Zapis równoległy', encoding='utf-8')
+                    manager.resolve_approval(task_id, 'allow')
+                    await status('queued')
+                    manager._run(task_id)
+                    await status(scenario)
+                    assert target.read_text(encoding='utf-8') == (
+                        '<p>Clock</p>' if scenario == 'done' else 'Zapis równoległy')
+                return
 
         tasks = [task for task in store.list() if task.id != start.id]
         if scenario == 'invalid_token':

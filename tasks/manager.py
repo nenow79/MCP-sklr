@@ -285,6 +285,32 @@ class TaskManager:
     def get(self, task_id: int) -> Optional[Task]:
         return self._store.get(task_id)
 
+    def get_worker_write_status(self, token, *, start_task_id: int, task_id: int) -> Optional[TaskStatus]:
+        """Return a status only while both task links and worker credentials are current."""
+        integration = self._worker_queue_start
+        if (integration is None or not integration.enabled or self._sessions is None
+                or type(task_id) is not int or not 0 < task_id <= 2**63 - 1):
+            return None
+        with self._cond:
+            task = self._store.get(task_id)
+            if self._stopped or task is None or task.kind != 'file_write' or not task.origin:
+                return None
+            if task.origin.get('kind') != 'worker':
+                return None
+            try:
+                with self._sessions.worker_start_admission(start_task_id) as scope:
+                    if self._sessions.admit_dispatch(task_id) != scope:
+                        return None
+                    origin = integration.registry.authenticate_root(
+                        token, scope=scope, root_alias=task.payload.get('root'),
+                    )
+                    if (origin is not None and origin.start_task_id == start_task_id
+                            and origin.job_id == task.origin.get('job_id')):
+                        return task.status
+            except SessionBlocked:
+                return None
+        return None
+
     def external_approval_granted(self, cancel_event: threading.Event) -> bool:
         """Internal adapter query: exact executor event and persisted user consent.
 
