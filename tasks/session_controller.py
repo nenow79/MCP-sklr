@@ -257,6 +257,16 @@ class SessionController:
                 raise SessionBlocked('Task session association is not current.')
             return link.session_id
 
+    @contextmanager
+    def worker_start_admission(self, task_id):
+        """Sprawdzenie powiązania i wydanie poświadczenia w RAM przed pauzą.
+
+        Caller trzyma blokadę kolejki. Dopuszcza tylko wydanie poświadczenia
+        lub krótkie zlecenie startu, bez czekania na proces.
+        """
+        with self._lock:
+            yield self.admit_dispatch(task_id)
+
     def stop_admissions(self):
         """Irreversible process shutdown latch; started actions may still finish."""
         with self._lock:

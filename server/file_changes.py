@@ -415,7 +415,24 @@ def _hint(names: Tuple[str, ...], text: str, old: str) -> str:
     return f"{note}, od linii {start + 1}:\n" + "".join(visible)[:HINT_CHARS]
 
 
-def _replace(text: str, old: str, new: str, names: Tuple[str, ...], index: int) -> str:
+def _replace(text: str, old: str, new: str, names: Tuple[str, ...], index: int,
+             eol: str = "") -> str:
+    """Zamienia dokładnie jedno wystąpienie old.
+
+    Gdy old nie występuje dosłownie, a zawiera końce linii innego rodzaju niż plik
+    (typowo model wysyła LF, plik ma CRLF), próbujemy old przepisanego na EOL pliku.
+    Dokładne trafienie zawsze ma pierwszeństwo; mixed/none nie są normalizowane.
+    Liczba dopasowań nadal musi wynosić dokładnie 1.
+    """
+    ending = {"LF": "\n", "CRLF": "\r\n", "CR": "\r"}.get(eol)
+    if ending and ("\n" in old or "\r" in old) and old not in text:
+        candidate = _EOL_RE.sub(lambda _: ending, old)
+        if candidate != old and candidate in text:
+            old = candidate
+    return _replace_exact(text, old, new, names, index)
+
+
+def _replace_exact(text: str, old: str, new: str, names: Tuple[str, ...], index: int) -> str:
     position, first, count = 0, -1, 0
     while True:
         found = text.find(old, position)
@@ -428,7 +445,9 @@ def _replace(text: str, old: str, new: str, names: Tuple[str, ...], index: int) 
     if count != 1:
         message = f"Zmiana {index}: old_text ma {count} dopasowań; wymagane dokładnie 1."
         if count == 0:
-            message += "\n" + _hint(names, text, old)
+            message += ("\nWskazówka: old_text musi być dokładnym fragmentem pliku (skopiuj go z read_file);"
+                        " zmiana N działa na stanie po zmianach 1..N-1 z tego samego żądania.\n"
+                        + _hint(names, text, old))
         else:
             message += ("\nDodaj unikalny kontekst: rozszerz old_text o kilka sąsiadujących linii,"
                         " które razem z fragmentem nie powtarzają się w pliku.")
@@ -485,7 +504,7 @@ def prepare_edit(registry: RootsRegistry, changes: Any, root: Any = None, *,
             bindings += (binding,)
         normalized, changed_eol = _insert(new, before.eol)
         names = tuple(dict.fromkeys([resolved.path.name] + [b.relative for b in bindings]))
-        text = _replace(text, old, normalized, names, index)
+        text = _replace(text, old, normalized, names, index, before.eol)
         groups[key] = _file(bindings, before, text, adjusted or changed_eol,
                             reasons + policy.reasons(resolved))
         _totals(tuple(groups.values()))

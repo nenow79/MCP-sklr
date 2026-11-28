@@ -18,6 +18,8 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from panel.auth import COOKIE_NAME, PanelAuth
+from panel.delegation_cancel import CancelConflict, cancel_delegation
+from panel.delegations import _JOB_ID, read_delegations
 from panel.directory_picker import DIRECTORY_PICKER, DirectoryPickerBusy, DirectoryPickerUnavailable
 from server.panel_timing import measure, timing_header
 from roots import RootConflict, RootError, RootNotFound
@@ -121,7 +123,8 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
                      skills: Any = None, knowledge: Any = None,
                      external_mcp: Any = None, work_sessions: Any = None,
                      autopilot: Any = None, directory_picker: Any = None,
-                     project_profiles: Any = None) -> Starlette:
+                     project_profiles: Any = None,
+                     delegation_jobs_dir: Optional[Path] = None) -> Starlette:
     """`roots` (RootsRegistry) jest opcjonalne: bez niego endpointy /api/roots nie istnieją (404)."""
     static_path = Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR
     from server.project_profiles import ProfileConflict
@@ -300,7 +303,27 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
             return _err("Parametr limit musi być liczbą całkowitą.", 400)
         limit = max(1, min(limit, MAX_LIMIT))
         tasks = await run_in_threadpool(manager.list, status, limit)
-        return _ok({"count": len(tasks), "tasks": [t.to_summary() for t in tasks]})
+        data = {"count": len(tasks), "tasks": [t.to_summary() for t in tasks]}
+        if delegation_jobs_dir is not None:
+            pending = {t.id for t in tasks if t.status == TaskStatus.AWAITING_APPROVAL}
+            data["delegations"] = await run_in_threadpool(read_delegations, delegation_jobs_dir, pending)
+        return _ok(data)
+
+    async def stop_delegation(request: Request) -> JSONResponse:
+        if delegation_jobs_dir is None:
+            return _err('Anulowanie delegacji jest niedostępne.', 404)
+        job_id = request.path_params['job_id']
+        body = await _json_body(request)
+        if not _JOB_ID.fullmatch(job_id) or body is None or set(body) != {'confirmed'} or body['confirmed'] is not True:
+            return _err('Wymagany identyfikator delegacji i jawne potwierdzenie.', 400)
+        try:
+            return _ok(await run_in_threadpool(cancel_delegation, delegation_jobs_dir, job_id))
+        except CancelConflict as exc:
+            return _err(str(exc), 409)
+        except FileNotFoundError:
+            return _err('Nie znaleziono metadanych delegacji. Odśwież panel.', 404)
+        except (OSError, ValueError, RecursionError):
+            return _err('Nie można potwierdzić wyniku anulowania. Sprawdź stan przed ponowieniem.', 500)
 
     async def get_task(request: Request) -> JSONResponse:
         task_id = _parse_task_id(request)
@@ -564,6 +587,7 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
         Route("/api/tasks/{task_id}", get_task, methods=["GET"]),
         Route("/api/tasks/{task_id}/decision", decide, methods=["POST"]),
         Route("/api/tasks/{task_id}/cancel", cancel, methods=["POST"]),
+        Route("/api/delegations/{job_id}/cancel", stop_delegation, methods=["POST"]),
         Route("/", index, methods=["GET"]),
     ]
     if roots is not None:

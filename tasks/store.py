@@ -87,8 +87,19 @@ def _encode(field_name: str, value: Any) -> Any:
     return value
 
 
+_TASK_SELECT = (
+    "SELECT tasks.*, task_origins.job_id AS origin_job_id, "
+    "task_origins.worker_label AS origin_worker_label FROM tasks "
+    "LEFT JOIN task_origins ON task_origins.task_id = tasks.id"
+)
+
+
 def _row_to_task(row: sqlite3.Row) -> Task:
     d = dict(row)
+    job_id = d.pop("origin_job_id", None)
+    worker_label = d.pop("origin_worker_label", None)
+    if job_id is not None:
+        d["origin"] = {"kind": "worker", "job_id": job_id, "worker_label": worker_label}
     for f in _JSON_FIELDS:
         d[f] = json.loads(d[f])
     for f in _DICT_FIELDS:
@@ -174,16 +185,16 @@ class TaskStore:
     def get(self, task_id: int) -> Optional[Task]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+                _TASK_SELECT + " WHERE tasks.id = ?", (task_id,)).fetchone()
         return _row_to_task(row) if row else None
 
     def list(self, status: Optional[TaskStatus] = None, limit: int = 20) -> List[Task]:
-        sql = "SELECT * FROM tasks"
+        sql = _TASK_SELECT
         params: List[Any] = []
         if status is not None:
-            sql += " WHERE status = ?"
+            sql += " WHERE tasks.status = ?"
             params.append(TaskStatus(status).value)
-        sql += " ORDER BY id DESC LIMIT ?"
+        sql += " ORDER BY tasks.id DESC LIMIT ?"
         params.append(int(limit))
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()

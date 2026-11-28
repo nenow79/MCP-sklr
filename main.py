@@ -41,7 +41,7 @@ from skills_engine.trust import TrustStore
 from state import CONFIG_FILE, load_config, resolve_central_skills_dir
 from tasks.approval import ApprovalService
 from tasks.expiry import ExpiryWatcher
-from tasks.manager import TaskManager
+from tasks.manager import QueueFullError, TaskManager, TaskStateError
 from tasks.store import TaskStore
 from telemetry import track_mcp_tool
 
@@ -120,6 +120,11 @@ PURGED_ON_START = TASK_STORE.purge(
 # Strict opt-in. Invalid flag/bootstrap aborts startup, never falls back to
 # unguarded work. Bootstrap recovery does not select or resume any session.
 WORK_SESSION = configured_work_session(CONFIG, WORK_SESSIONS_DB, ROOTS)
+from server.worker_delegation_config import configured_worker_start
+
+WORKER_START = configured_worker_start(
+    CONFIG, session_controller=WORK_SESSION.controller if WORK_SESSION is not None else None,
+)
 APPROVAL = ApprovalService()
 MAX_PARALLEL = _positive_int(_TASKS_CFG.get("max_parallel"), 2)
 TASK_MANAGER = TaskManager(
@@ -129,6 +134,7 @@ TASK_MANAGER = TaskManager(
     max_queued=_positive_int(_TASKS_CFG.get("max_queued"), 50),
     max_wait_s=MAX_WAIT_S,
     session_controller=WORK_SESSION.controller if WORK_SESSION is not None else None,
+    worker_queue_start=WORKER_START,
 )
 if WORK_SESSION is not None:
     WORK_SESSION.admin.attach_manager(TASK_MANAGER)
@@ -173,7 +179,10 @@ def start_approval_ui() -> str:
         raise PanelRequiredError(
             "panel.enabled=false: zatwierdzenia działają wyłącznie przez panel web, "
             "więc serwer nie może działać bez panelu.")
+    jobs_dir = _PANEL_CFG.get("delegation_jobs_dir")
+    jobs_dir = Path(jobs_dir) if isinstance(jobs_dir, str) and jobs_dir.strip() else None
     app = create_panel_app(TASK_MANAGER, APPROVAL, PANEL_AUTH, roots=ROOTS,
+                           delegation_jobs_dir=jobs_dir if jobs_dir and jobs_dir.is_absolute() else None,
                            skills=SkillsAdmin(REGISTRY, CONFIG_STORE),
                            knowledge=KnowledgeAdmin(CONFIG_STORE, ROOTS, KNOWLEDGE),
                            external_mcp=ExternalMCPAdmin(EXTERNAL_MCP_REGISTRY, TASK_MANAGER,
@@ -305,6 +314,38 @@ def run_skill_script(
         REGISTRY, CONFIG, TRUST_STORE, TASK_MANAGER,
         name, script, args, timeout, wait,
     )
+
+
+@register_confidential_tool
+def start_worker(root: str, brief: str, model: str = 'flash') -> Dict[str, Any]:
+    """Zgłasza start DeepSeek Flash (domyślnie) lub Pro w jawnym folderze rw bieżącej sesji.
+
+    Dozwolone wartości model: flash, pro.
+
+    Zwraca task_id od razu. Start wymaga osobnego ręcznego Allow, bez Ufaj.
+    Późniejsze zgłoszenie pliku workera także wymaga ręcznego Allow.
+    W briefie nie umieszczaj sekretów ani poufnych wyników.
+    """
+    from roots import RootError
+    from server.worker_start_request import InvalidWorkerModel, prepare_worker_start_request
+    from tasks.session_controller import SessionBlocked
+
+    if WORKER_START is None or WORK_SESSION is None:
+        return {'success': False, 'error': 'Delegacja jest wyłączona.'}
+    _, allowed_roots = WORK_SESSION.controller.project_selection
+    if root not in allowed_roots:
+        return {'success': False, 'error': 'Wybierz jawny alias folderu z bieżącej sesji.'}
+    if not 1 <= len(brief) <= 4000:
+        return {'success': False, 'error': 'Brief musi mieć od 1 do 4000 znaków.'}
+    try:
+        request = prepare_worker_start_request(ROOTS, root_alias=root, brief=brief, model=model)
+        task = TASK_MANAGER.submit_worker_start(request, roots=ROOTS)
+    except InvalidWorkerModel as exc:
+        return {'success': False, 'error': str(exc)}
+    except (QueueFullError, TaskStateError, SessionBlocked, RootError, OSError, ValueError):
+        return {'success': False, 'error': 'Nie można zgłosić startu workera w tym folderze i stanie sesji.'}
+    return {'success': True, 'data': {'task_id': task.id, 'status': task.status.value,
+                                     'kind': 'worker_start'}}
 
 
 @register_confidential_tool
@@ -805,8 +846,17 @@ if __name__ == "__main__":
         print(f"Wiedza: wczytano z cache {sum(restored.values())} dokumentów; "
               "aktualność źródeł niepotwierdzona, sprawdzanie w tle.")
         knowledge_tools.start_background_refresh(KNOWLEDGE, TASK_MANAGER)
+        app = mcp.http_app(middleware=get_middleware(), json_response=True)
+        if WORKER_START is not None:
+            from server.worker_mcp import attach_worker_mcp
+
+            app = attach_worker_mcp(
+                app, integration=WORKER_START, controller=WORK_SESSION.controller,
+                manager=TASK_MANAGER, roots=ROOTS, transaction=FILE_TRANSACTION,
+                after_write=KNOWLEDGE.after_file_write,
+            )
         uvicorn.run(
-            mcp.http_app(middleware=get_middleware(), json_response=True),
+            app,
             host=host,
             port=port,
             log_level="info",

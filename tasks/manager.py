@@ -90,6 +90,7 @@ class _Ctx:
     on_trust: Optional[Callable[[], None]] = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     decision: str = ""
+    original_decision: str = ""  # decyzja ręczna przed normalizacją, tylko w RAM
     confidential: bool = False
     external: bool = False
     authorized: bool = False  # zewnętrzne MCP bez okna zgody (profil zaufany); weryfikuje verify()
@@ -100,6 +101,7 @@ class _Ctx:
     approval_preview: Optional[Dict[str, Any]] = None
     autopilot_ticket: object = field(default=None, repr=False)
     maintenance: bool = False
+    worker_request: object = field(default=None, repr=False)
     session_independent: bool = False
 
 
@@ -107,7 +109,9 @@ class TaskManager:
     def __init__(self, store: TaskStore, approval: ApprovalService, max_parallel: int = 2,
                  max_queued: int = 50, max_wait_s: float = 8,
                  volatile_store: Optional[VolatileResultStore] = None,
-                 session_controller: Optional[SessionController] = None):
+                 session_controller: Optional[SessionController] = None, *,
+                 worker_queue_start=None):
+        self._worker_queue_start = worker_queue_start
         self._store = store
         self._approval = approval
         # Lock order: manager condition -> controller -> stores. Controller
@@ -129,12 +133,37 @@ class TaskManager:
         return self._max_wait_s
 
     # --- publiczne API ---
+    def submit_worker_start(self, request, *, roots):
+        with self._cond:
+            if self._worker_queue_start is None or not self._worker_queue_start.enabled:
+                raise TaskStateError('Delegacja jest wyłączona.')
+            request.resolve_workdir(roots)
+            task = self.submit(
+                {'kind': 'worker_start', 'title': 'Start workera', 'sensitive': True,
+                 'offer_trust': False, 'payload': {'brief': request.brief,
+                 'workdir': str(request.workdir), 'root': request.root_alias,
+                 'model_label': request.variant.label}},
+                lambda _: None, needs_approval=True,
+            )
+            self._ctx[task.id].worker_request = (request, roots)
+            return task
+
+    def submit_worker_task(self, token, *, start_task_id, fields, executor, verify=None):
+        integration = self._worker_queue_start
+        if integration is None or not integration.enabled or self._sessions is None:
+            raise TaskStateError('Delegacja jest niedostępna.')
+        fields = dict(fields, sensitive=True, offer_trust=False)
+        if 'origin' in fields or fields.get('kind') == 'worker_start':
+            raise TaskStateError('Niedozwolone pola zadania workera.')
+        return self.submit(fields, executor, needs_approval=True, verify=verify,
+                           _worker_auth=(token, start_task_id))
+
     def submit(self, fields: Dict[str, Any], executor: Executor, needs_approval: bool,
                verify: Optional[Callable[[], Optional[str]]] = None,
                on_trust: Optional[Callable[[], None]] = None,
                *, allow_external_reapproval: bool = False,
                approval_preview: Optional[Dict[str, Any]] = None,
-               internal_maintenance=None) -> Task:
+               internal_maintenance=None, _worker_auth=None) -> Task:
         with self._cond:
             if self._stopped:
                 raise TaskStateError("Menedżer zadań jest zatrzymany.")
@@ -151,6 +180,8 @@ class TaskManager:
                 raise TaskStateError('Invalid central knowledge maintenance task.')
             ticket = None
             if autopilot is not None and not maintenance and autopilot.engaged:
+                if _worker_auth is not None:
+                    raise TaskStateError('Zadanie workera wymaga ręcznej zgody.')
                 if (scope is None or scope.runtime.controller is not autopilot or not scope.queued
                         or scope.ticket is None or scope.submitted):
                     autopilot.stop('manual_required')
@@ -200,7 +231,25 @@ class TaskManager:
                      else nullcontext(None))
             try:
                 with guard as associate:
-                    task = self._store.create(**dict(fields), status=status)
+                    if _worker_auth is None:
+                        task = self._store.create(**dict(fields), status=status)
+                    else:
+                        token, start_task_id = _worker_auth
+
+                        def save(origin):
+                            if origin.start_task_id != start_task_id:
+                                return None
+                            return self._store.create(
+                                **fields, status=status,
+                                origin={'job_id': origin.job_id, 'worker_label': origin.worker_label},
+                            )
+
+                        with self._sessions.worker_start_admission(start_task_id) as worker_scope:
+                            task = self._worker_queue_start.registry.submit_authenticated(
+                                token, scope=worker_scope, submit=save,
+                            )
+                        if task is None:
+                            raise TaskStateError('Nieprawidłowe poświadczenie workera.')
                     if associate is not None:
                         associate(task.id)
                     if ticket is not None:
@@ -381,12 +430,14 @@ class TaskManager:
                     f"Zadanie {task_id} nie oczekuje na zatwierdzenie (status: {task.status.value}).")
             ctx = self._ctx.get(task_id)
             if decision in ("allow", "trust"):
+                original_decision = decision
                 if decision == "trust" and (not task.offer_trust or task.sensitive):
                     decision = "allow"
-                if ctx is not None:
-                    ctx.decision = decision
                 task = self._store.update(
                     task_id, status=TaskStatus.QUEUED, decision=decision, decided_at=now_iso())
+                if ctx is not None:
+                    ctx.decision = decision
+                    ctx.original_decision = original_decision
                 self._queue.put(task_id)
             else:
                 error = "Brak odpowiedzi użytkownika w czasie oczekiwania." \
@@ -632,7 +683,9 @@ class TaskManager:
             self._cond.notify_all()
 
         try:
-            if ctx.autopilot_ticket is None:
+            if task.kind == 'worker_start':
+                self._execute_worker_start(task_id, task, ctx)
+            elif ctx.autopilot_ticket is None:
                 self._execute_task(task_id, task, ctx)
             else:
                 self._execute_autopilot(task_id, task, ctx)
@@ -640,6 +693,48 @@ class TaskManager:
             # Also covers verify failure, executor error, timeout/cancel,
             # confidential publication and return-to-approval transitions.
             self._release_session_token(token)
+
+    def _execute_worker_start(self, task_id, task, ctx):
+        integration = self._worker_queue_start
+        error = 'Start workera niedopuszczony.'
+        try:
+            source = integration.prepare() if integration is not None else None
+            issued = None
+            if (source is not None and self._sessions is not None
+                    and not ctx.session_independent and ctx.autopilot_ticket is None):
+                with self._cond:
+                    if not self._stopped and not ctx.cancel_event.is_set():
+                        with self._sessions.worker_start_admission(task_id) as scope:
+                            if ctx.worker_request is not None:
+                                request, roots = ctx.worker_request
+                                request.resolve_workdir(roots)
+                            issued = integration.issue(task=task, ctx=ctx, scope=scope, source=source)
+            if issued is not None:
+                dispatched = False
+                try:
+                    with self._cond:
+                        if not self._stopped and not ctx.cancel_event.is_set():
+                            with self._sessions.worker_start_admission(task_id) as current_scope:
+                                if current_scope == scope:
+                                    # Wyłącznie szybkie zlecenie startu, bez oczekiwania na proces.
+                                    launch_fields = {}
+                                    if ctx.worker_request is not None:
+                                        request, roots = ctx.worker_request
+                                        launch_fields = {'workdir': request.resolve_workdir(roots),
+                                                         'brief': request.brief,
+                                                         'model': request.variant.launcher_model}
+                                    error = '' if integration.dispatch(source, issued, **launch_fields) else 'Nie udało się uruchomić workera.'
+                                    dispatched = True
+                finally:
+                    if not dispatched:
+                        integration.registry.revoke(issued.job_id)
+        except (SessionBlocked, StaleSessionTask):
+            pass
+        except Exception:
+            # Poświadczenia i szczegóły środowiska nie należą do wyniku zadania.
+            error = 'Nie udało się uruchomić workera.'
+        self._finish(task_id, TaskStatus.FAILED if error else TaskStatus.DONE,
+                     error=error, exit_code=1 if error else 0)
 
     def _execute_autopilot(self, task_id, task, ctx):
         from autopilot.context import CURRENT

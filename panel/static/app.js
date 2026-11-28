@@ -175,6 +175,7 @@
         statusBadge(task.status)
       ]),
       el("div", { className: "task-meta", text: metaText }),
+      el("div", { className: "task-meta", text: "Nadawca: " + taskOriginLabel(task.origin) }),
       el("div", { className: "task-meta", text: fmtTime(task.created_at) })
     ]);
     card.addEventListener("click", function () { selectTask(task.id); });
@@ -192,6 +193,85 @@
     }
     if (actions.childNodes.length) { card.appendChild(actions); }
     return card;
+  }
+
+  function taskOriginLabel(origin) {
+    if (origin && origin.kind === "worker") {
+      return "Worker" + (origin.worker_label ? " · " + visibleText(origin.worker_label, true) : "");
+    }
+    return origin && origin.kind === "main_agent" ? "Główny agent" : "Nieoznaczone";
+  }
+
+  var delegationListSignature = null;
+  var delegationCancels = Object.create(null);
+
+  function stopDelegation(id, button, feedback) {
+    if (delegationCancels[id] || !window.confirm("Wymusić zatrzymanie delegacji " + id + "? Oczekujące zgody na zapis pozostaną w Zadaniach.")) { return; }
+    delegationCancels[id] = true;
+    button.disabled = true;
+    feedback.textContent = "";
+    api("POST", "/api/delegations/" + encodeURIComponent(id) + "/cancel", { confirmed: true }).then(function (res) {
+      if (res.status === 401) { authFailed(); return; }
+      if (res.status !== 200 || !res.json.success) {
+        feedback.textContent = res.json.error || "Nie potwierdzono anulowania.";
+        return;
+      }
+      return Promise.resolve(state.refreshPromise).then(refresh);
+    }).catch(function () {
+      feedback.textContent = "Nie można potwierdzić wyniku anulowania. Sprawdź stan przed ponowieniem.";
+    }).finally(function () {
+      delete delegationCancels[id];
+      button.disabled = false;
+    });
+  }
+
+  function renderDelegations(delegations) {
+    var container = $("delegations-list");
+    if (!container) { return; }
+    var sig = JSON.stringify(delegations);
+    if (sig === delegationListSignature) { return; }
+    delegationListSignature = sig;
+    container.textContent = "";
+    if (!Array.isArray(delegations) || !delegations.length) {
+      container.appendChild(el("p", { className: "muted", text: !Array.isArray(delegations)
+        ? "Dane delegacji nie są jeszcze dostępne." : "Brak delegacji do wyświetlenia." }));
+      return;
+    }
+    var statuses = { running: "W toku", done: "Zakończona", failed: "Nieudana", cancelled: "Anulowana",
+      blocked: "Zablokowana", unreported: "Bez statusu końcowego", dead: "Przerwana" };
+    delegations.forEach(function (entry) {
+      var status = Object.prototype.hasOwnProperty.call(statuses, entry.status) ? entry.status : "unknown";
+      var card = el("article", { className: "task-card delegation-card" }, [
+        el("div", { className: "task-head" }, [
+          el("span", { className: "task-title", text: visibleText(entry.title || "Delegacja", true) }),
+          el("span", { className: "badge status-" + status, text: statuses[status] || "Nieznany" })
+        ]),
+        el("div", { className: "task-meta", text: taskOriginLabel({ kind: "worker", worker_label: entry.worker_label }) })
+      ]);
+      if (entry.phase) {
+        card.appendChild(el("div", { className: "task-meta", text: "Faza: " + visibleText(entry.phase, true) }));
+      }
+      if (entry.workdir) {
+        card.appendChild(el("div", { className: "task-meta", text: "Katalog roboczy: " + visibleText(entry.workdir, true) }));
+      }
+      var pending = Array.isArray(entry.pending_task_ids) ? entry.pending_task_ids : [];
+      var actions = el("div", { className: "task-actions" });
+      pending.forEach(function (id) {
+        if (!Number.isSafeInteger(id) || id <= 0) { return; }
+        var link = el("button", { type: "button", className: "btn", text: "Otwórz zadanie #" + id });
+        link.addEventListener("click", function () { showTab("tasks"); selectTask(id); });
+        actions.appendChild(link);
+      });
+      if (status === "running" && entry.can_cancel === true && typeof entry.job_id === "string" && /^[0-9]{8}_[0-9]{6}_[0-9a-f]{6}$/.test(entry.job_id)) {
+        var stop = el("button", { type: "button", className: "btn btn-deny", text: "Anuluj delegację" });
+        var feedback = el("div", { className: "task-meta" });
+        stop.addEventListener("click", function () { stopDelegation(entry.job_id, stop, feedback); });
+        actions.appendChild(stop);
+        card.appendChild(feedback);
+      }
+      if (actions.childNodes.length) { card.appendChild(actions); }
+      container.appendChild(card);
+    });
   }
 
   function actionButton(task, label, className, kind, decision) {
@@ -251,6 +331,14 @@
       handleNewPending(pending);
       updateTitleAndBadge(pending.length);
       if (document.hidden) { return; } // powiadomienia działają, kosztowny DOM czeka na powrót
+      var delegations = res.json.data.delegations || null;
+      var dot = $("delegations-active-dot");
+      if (dot) {
+        dot.hidden = !Array.isArray(delegations) || !delegations.some(function (entry) {
+          return entry && entry.status === "running";
+        });
+      }
+      if (state.tab === "delegations") { renderDelegations(delegations); }
       renderList($("pending-list"), pending, true, "Brak zadań oczekujących na decyzję.");
       renderList($("other-list"), others, false, "Brak zadań.");
       if (state.selectedId !== null) { return loadDetails(state.selectedId); }
@@ -314,6 +402,7 @@
       el("h3", { className: "details-title", text: "Zadanie #" + task.id })
     ].concat(kindBadges(task), [statusBadge(task.status)]));
     box.appendChild(head);
+    box.appendChild(el("p", { className: "task-meta", text: "Nadawca: " + taskOriginLabel(task.origin) }));
   }
 
   function block(parent, title, text) {
@@ -412,6 +501,18 @@
         block(box, "Podgląd argumentów" + (task.approval_preview.truncated ? " (ograniczony)" : ""),
               visibleText(task.approval_preview.text, true));
       }
+      return;
+    }
+    if (task.kind === "worker_start" && task.status === "awaiting_approval") {
+      detailsHead(box, task);
+      var workerPayload = task.payload || {};
+      var workerRows = el("dl");
+      row(workerRows, "Alias roota", visibleText(workerPayload.root));
+      row(workerRows, "Katalog roboczy", visibleText(workerPayload.workdir));
+      if (workerPayload.model_label) { row(workerRows, "Model", visibleText(workerPayload.model_label)); }
+      flushRows(workerRows);
+      box.appendChild(workerRows);
+      block(box, "Brief", visibleText(workerPayload.brief, true));
       return;
     }
     var isSkill = !task.kind || task.kind === "skill_script";
@@ -526,10 +627,11 @@
       clearSessionResume();
       $("session-supplement").value = "";
     }
-    ["tasks", "skills", "knowledge", "external", "session", "about"].forEach(function (tab) {
+    ["tasks", "delegations", "skills", "knowledge", "external", "session", "about"].forEach(function (tab) {
       if ($(tab + "-view")) { $(tab + "-view").hidden = tab !== name; }
       if ($("tab-" + tab)) { $("tab-" + tab).className = tab === name ? "tab active" : "tab"; }
     });
+    if (name === "delegations") { refresh(); }
     if (name === "skills") { refreshSkills(); }
     if (name === "knowledge") { refreshKnowledge(); }
     if (name === "external") { refreshExternal(); }
@@ -2034,6 +2136,9 @@
     $("notify-btn").addEventListener("click", enableNotifications);
     $("status-filter").addEventListener("change", function () { refresh(); });
     $("tab-tasks").addEventListener("click", function () { showTab("tasks"); });
+    if ($("tab-delegations")) {
+      $("tab-delegations").addEventListener("click", function () { showTab("delegations"); });
+    }
     $("tab-about").addEventListener("click", function () { showTab("about"); });
     $("root-form").addEventListener("submit", submitRoot);
     $("root-pick").addEventListener("click", pickRootDirectory);

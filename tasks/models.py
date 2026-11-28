@@ -65,6 +65,7 @@ class Task:
     title: str = ""
     payload: Dict[str, Any] = field(default_factory=dict)
     sensitive: bool = False
+    origin: Optional[Dict[str, str]] = None
 
     @property
     def is_terminal(self) -> bool:
@@ -73,6 +74,8 @@ class Task:
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d["status"] = self.status.value
+        if self.origin is None:
+            d.pop("origin", None)
         return d
 
     def to_summary(self) -> Dict[str, Any]:

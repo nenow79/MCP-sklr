@@ -33,6 +33,7 @@
     "port": 8102,
     "open_browser": true
   },
+  "worker_delegation_enabled": false,
   "work_sessions": {
     "enabled": false
   },

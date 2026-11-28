@@ -98,6 +98,9 @@ select, .btn {
   padding: 10px 12px;
   cursor: pointer;
 }
+.task-card.delegation-card { cursor: default; }
+.delegation-card .task-title { min-width: 0; overflow-wrap: anywhere; }
+.delegation-card .badge { flex-shrink: 0; }
 .task-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .task-card.is-pending { border-left: 4px solid var(--warn); }
 .task-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -188,6 +191,15 @@ pre {
   cursor: pointer;
 }
 .tab.active { border-color: var(--accent); font-weight: 600; }
+.delegations-active-dot:not([hidden]) {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 6px;
+  border-radius: 50%;
+  background: var(--bad);
+  vertical-align: middle;
+}
 
 .root-path-picker { min-width: 0; }
 .root-path-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

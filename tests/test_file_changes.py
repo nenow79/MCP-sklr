@@ -123,11 +123,31 @@ def test_zero_match_hint_explains_whitespace_and_eol(env):
     assert "<TAB>" in message and "<CR><LF>" in message
 
 
-def test_old_text_not_normalized(env):
+def test_old_text_eol_normalized_to_file_eol(env):
     registry, app, _ = env
-    put(app, "a.txt", "old\r\n")
+    put(app, "a.txt", "x\r\nold\r\nline\r\n")
+    plan = prepare_edit(registry, [change("old\nline\n", "new\nline\n")])
+    assert plan.files[0].after == b"x\r\nnew\r\nline\r\n"
+    put(app, "b.txt", "x\nold\nline\n")
+    plan = prepare_edit(registry, [change("old\r\nline\r\n", "new\r\n", filepath="b.txt")])
+    assert plan.files[0].after == b"x\nnew\n"
+
+
+def test_old_text_eol_normalization_not_for_mixed_or_ambiguous(env):
+    registry, app, _ = env
+    put(app, "a.txt", "old\r\nx\nold\r\n")
     with pytest.raises(ChangeError, match="ma 0 dopasowań"):
-        prepare_edit(registry, [change("old\n")])
+        prepare_edit(registry, [change("old\nx\n")])
+    put(app, "b.txt", "old\r\nold\r\n")
+    with pytest.raises(ChangeError, match="ma 2 dopasowań"):
+        prepare_edit(registry, [change("old\n", filepath="b.txt")])
+
+
+def test_zero_match_message_has_usage_hint(env):
+    registry, app, _ = env
+    put(app, "a.txt", "alpha\r\n")
+    with pytest.raises(ChangeError, match="read_file"):
+        prepare_edit(registry, [change("zzz")])
 
 
 def test_sequential_changes_same_file_and_no_partial_write(env):

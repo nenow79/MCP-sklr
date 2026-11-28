@@ -7,6 +7,10 @@ tags: [sklr, delegation, approvals, sqlite]
 ---
 # Delegacja do zewnętrznego workera — propozycja v1
 
+## Stan implementacji
+
+Wdrożone lokalnie w commicie `065f3fd`, bez integracji z działającym sklr: `task_origins` i atomowy zapis w `TaskStore`, `WorkerRegistry`, adapter startowy. Pozostałe etapy 2–4 wymagają jeszcze integracji z kolejką, launcherem, endpointem i panelem. Szczegóły w CURRENT i backlogu (DEL-1…DEL-6).
+
 ## Cel i zakres
 
 Panel sklr pokazuje zlecenie od momentu zatwierdzonego startu oraz wiarygodne powiązanie prośby workera o zgodę z tym zleceniem. `delegate` i aico nadal odpowiadają za brief, model, budżet, Px, proces i raport. sklr nie importuje aico, nie uruchamia arbitralnej komendy na żądanie modelu i nie pobiera automatycznie pełnej historii ani raportów workera.
@@ -19,6 +23,8 @@ Uzupełnia [kontrakt plików i zatwierdzeń](files-and-approvals.md). Nie zmieni
 - Karta sklr pokazuje identyfikator, nazwę workera, fazę, ostatnią aktualizację oraz zużycie tokenów, jeśli zgłoszono je jako metrykę. Nie pokazuje procentu ukończenia. Faza czekania na zgodę i odnośnik do prośby wynikają z kolejki sklr, nie z dowolnego ID zgłoszonego przez workera. Nieaktualny stan nie jest dowodem sukcesu. Dane pochodzące od klienta renderować jako tekst i ograniczyć ich rozmiar.
 
 ### Transport v1 — propozycja do odbioru
+
+- Oznaczony start `start_worker(root, brief, model="flash")` dopuszcza dokładnie `flash` i `pro`. Błędny wybór nie tworzy zadania. Jedno mapowanie serwerowe wyznacza argument modelu dla przypiętego launchera i etykietę `DeepSeek Flash` lub `DeepSeek Pro`; brief i dane od workera nie mają na nią wpływu. Panel pokazuje etykietę nadawcy w oczekującym zgłoszeniu zapisu i jego szczegółach, bez zmiany wpisów historycznych. Nie dotyczy zwykłego wywołania `delegate`.
 
 - Wyłącznie jawnie włączony przez użytkownika adapter do przypiętej wersji launchera. Sama nazwa `delegate`, argumenty modelu, deklaracja skilla ani jego wcześniejsze zaufanie nie wystarczają. Tryb oznaczony wymaga osobnego ręcznego Allow dla startu. Bez zatwierdzonego uruchomienia nie powstaje karta ani poświadczenie. Niezgodna wersja wskazanego launchera blokuje start w tym trybie.
 - Po sprawdzeniu decyzji i aktualnej sesji sklr nadaje własny identyfikator zlecenia oraz losowe poświadczenie. Identyfikator sklr nie zastępuje lokalnego `job_id` aico; transport nie przyjmuje dowolnego identyfikatora klienta jako źródła etykiety. Poświadczenie trafia do prywatnego środowiska zatwierdzonego launchera, a launcher przekazuje je wyłącznie procesowi workera, nie Px. Worker usuwa je ze środowiska po odczycie i podaje tylko w nagłówku klienta do przypiętego lokalnego endpointu workera, bez proxy i przekierowań. Bez sekretu w briefie, argumentach procesu, URL, narzędziach modelu, logach, stdout, podglądzie zgody ani SQLite. Ten mechanizm nie izoluje od złośliwego kodu działającego z tymi samymi uprawnieniami systemowymi; chroni przed przypisywaniem etykiet przez treść modelu i pomyleniem zleceń.

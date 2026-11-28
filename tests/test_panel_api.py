@@ -1,4 +1,5 @@
 """Testy panel/app.py: API panelu zatwierdzeń (TestClient, bez uruchamiania serwera)."""
+import json
 import threading
 
 import pytest
@@ -44,6 +45,87 @@ def env(tmp_path):
     yield e
     manager.shutdown()
     store.close()
+
+
+def test_panel_reads_delegate_status_without_inventing_origin(env, tmp_path):
+    task = env.submit()
+    jobs = tmp_path / "jobs"
+    job_id = "20261127_140000_abc123"
+    job = jobs / job_id
+    job.mkdir(parents=True)
+    (job / "job.json").write_text(json.dumps({
+        "job_id": job_id, "status": "running", "phase": "approval",
+        "model": "flash", "workdir": "fixture-project", "waiting_task_id": task.id,
+        "brief": "not-for-panel", "reason": "not-for-panel",
+    }), encoding="utf-8")
+    app = create_panel_app(env.manager, env.approval, env.auth, delegation_jobs_dir=jobs)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/tasks").status_code == 401
+        response = client.get("/api/tasks", headers=env.read_headers)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["delegations"] == [{
+        "job_id": job_id, "title": job_id, "worker_label": "flash", "status": "running",
+        "phase": "approval", "workdir": "fixture-project", "pending_task_ids": [task.id],
+    }]
+    assert not data["tasks"][0].get("origin")
+    assert "not-for-panel" not in response.text
+
+
+def test_delegation_cancel_requires_panel_session_origin_and_confirmation(env, tmp_path, monkeypatch):
+    calls = []
+    jobs = tmp_path / 'jobs'
+    job_id = '20261127_140000_abc123'
+
+    def stop(path, target):
+        calls.append((path, target))
+        return {'status': 'cancelled'}
+
+    monkeypatch.setattr('panel.app.cancel_delegation', stop, raising=False)
+    app = create_panel_app(env.manager, env.approval, env.auth, delegation_jobs_dir=jobs)
+    url = f'/api/delegations/{job_id}/cancel'
+    pending = env.submit()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.post(url, headers={'Origin': ORIGIN}, json={'confirmed': True}).status_code == 401
+        assert client.post(url, headers=env.read_headers, json={'confirmed': True}).status_code == 403
+        assert client.post(url, headers=env.headers, json={'confirmed': False}).status_code == 400
+        assert client.post(url, headers=env.headers, json={'confirmed': True, 'pid': 123}).status_code == 400
+        assert client.post('/api/delegations/not-a-job/cancel', headers=env.headers,
+                           json={'confirmed': True}).status_code == 400
+        assert calls == []
+        result = client.post(url, headers=env.headers, json={'confirmed': True})
+    assert result.status_code == 200
+    assert result.json()['data']['status'] == 'cancelled'
+    assert calls == [(jobs, job_id)]
+    assert env.manager.get(pending.id).status.value == 'awaiting_approval'
+
+
+def test_panel_shows_persisted_worker_origin(env, tmp_path):
+    path = tmp_path / "origins.db"
+    store = TaskStore(path)
+    try:
+        worker = store.create(origin={"job_id": "worker-fixture", "worker_label": "DeepSeek Flash"},
+                              kind="file_edit")
+        unmarked = store.create(kind="file_edit")
+    finally:
+        store.close()
+
+    reopened = TaskStore(path)
+    manager = TaskManager(reopened, env.approval)
+    try:
+        app = create_panel_app(manager, env.approval, env.auth)
+        with TestClient(app, base_url=ORIGIN) as client:
+            response = client.get("/api/tasks", headers=env.read_headers)
+            details = client.get(f"/api/tasks/{worker.id}", headers=env.read_headers)
+        assert response.status_code == details.status_code == 200
+        tasks = {task["id"]: task for task in response.json()["data"]["tasks"]}
+        expected = {"kind": "worker", "job_id": "worker-fixture", "worker_label": "DeepSeek Flash"}
+        assert tasks[worker.id]["origin"] == expected
+        assert details.json()["data"]["origin"] == expected
+        assert not tasks[unmarked.id].get("origin")
+    finally:
+        manager.shutdown()
+        reopened.close()
 
 
 # --- Host / Origin / sesja ---

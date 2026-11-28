@@ -18,7 +18,7 @@ CONTROL_TOOLS = frozenset({
     'get_task', 'list_tasks', 'wait_task', 'cancel_task',
 })
 WORK_TOOLS = frozenset({
-    'list_skills', 'activate_skill', 'read_skill_resource', 'run_skill_script',
+    'list_skills', 'activate_skill', 'read_skill_resource', 'run_skill_script', 'start_worker',
     'list_external_mcp', 'list_external_mcp_tools', 'call_external_mcp_tool',
     'list_roots', 'request_root', 'list_directory', 'read_file', 'read_files_batch',
     'search_code', 'edit_file', 'create_file', 'create_tree', 'manage_folder',

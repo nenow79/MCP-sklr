@@ -14,6 +14,7 @@
     <h1>Vibecoder</h1>
     <nav class="tabs">
       <button id="tab-tasks" type="button" class="tab active">Zadania</button>
+      <button id="tab-delegations" type="button" class="tab">Delegacje<span id="delegations-active-dot" class="delegations-active-dot" role="img" aria-label="Delegacja w toku" hidden></span></button>
       <button id="tab-skills" type="button" class="tab">Skille</button>
       <button id="tab-knowledge" type="button" class="tab">Wiedza</button>
       <button id="tab-external" type="button" class="tab">Zewnętrzne MCP</button>
@@ -58,6 +59,12 @@
         <p class="muted">Wybierz zadanie z listy.</p>
       </div>
     </section>
+  </main>
+
+  <main id="delegations-view" class="skills-view" hidden>
+    <h2>Delegacje</h2>
+    <p class="muted">Zgody na operacje workera pozostają w zakładce Zadania.</p>
+    <div id="delegations-list" class="task-list"></div>
   </main>
 
   <main id="skills-view" class="skills-view" hidden>

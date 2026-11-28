@@ -11,7 +11,7 @@ function node() {
     _text: '', value: '', childNodes: [], listeners: {}, hidden: false, disabled: false, checked: false,
     appendChild(child) { this.childNodes.push(child); return child; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
-    click() { if (!this.disabled && this.listeners.click) this.listeners.click(); },
+    click() { if (!this.disabled && this.listeners.click) this.listeners.click({ stopPropagation() {} }); },
     get textContent() { return this._text; },
     set textContent(value) { this._text = String(value); this.childNodes = []; }
   };
@@ -51,7 +51,9 @@ function harness(server) {
       const payload = opts.body ? JSON.parse(opts.body) : undefined;
       requests.push({ url, method, payload });
       let out;
-      if (url === '/api/work-session' && method === 'GET') {
+      if (server.taskResponses && Object.hasOwn(server.taskResponses, url)) {
+        out = { status: 200, json: { success: true, data: server.taskResponses[url] } };
+      } else if (url === '/api/work-session' && method === 'GET') {
         out = server.getResponse ? server.getResponse() : { status: 200, json: { success: true, data: server.status } };
       } else if (url.startsWith('/api/work-session/resume-preview?')) {
         out = server.previewResponse || { status: 200, json: { success: true, data: {
@@ -99,6 +101,133 @@ function harness(server) {
   const gets = () => requests.filter(r => r.url === '/api/work-session' && r.method === 'GET');
   return { get, requests, confirmations, flush, open, click, posts, gets, server };
 }
+
+test('Delegacje w istniejącym panelu odsyłają do jednej listy zgód', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../panel/static/index.html'), 'utf8');
+  assert.equal((html.match(/id="tab-tasks"/g) || []).length, 1);
+  assert.match(html, /id="tab-tasks"[^>]*>Zadania<\/button>\s*<button id="tab-delegations"[^>]*>Delegacje<span id="delegations-active-dot"[^>]* hidden><\/span><\/button>/);
+  const worker = { id: 102, status: 'awaiting_approval', kind: 'file_edit',
+    origin: { kind: 'worker', worker_label: 'DeepSeek Flash', job_id: 'demo' } };
+  const h = harness({ status: status(), taskResponses: {
+    '/api/tasks?limit=100': {
+      tasks: [worker, { id: 101, status: 'awaiting_approval', kind: 'file_edit',
+        origin: { kind: 'main_agent' } }, { id: 99, status: 'done', kind: 'file_edit' }],
+      delegations: [{ job_id: 'demo', title: 'Sprawdź import CSV', worker_label: 'DeepSeek Flash',
+        status: 'running', pending_task_ids: [102] }]
+    },
+    '/api/tasks/102': worker,
+    '/api/tasks/102/decision': worker
+  } });
+  await h.click('tab-delegations');
+  assert.equal(h.get('tasks-view').hidden, true);
+  assert.equal(h.get('delegations-view').hidden, false);
+  const delegations = h.get('delegations-list');
+  assert.match(text(delegations), /Sprawdź import CSV/);
+  assert.match(text(delegations), /DeepSeek Flash/);
+  assert.match(text(delegations), /W toku/);
+  assert.match(delegations.childNodes[0].className, /\btask-card\b/);
+  assert.ok(all(delegations, n => n.className === 'badge status-running' && n._text === 'W toku').length);
+  assert.equal(delegations.childNodes[0].listeners.click, undefined);
+  assert.doesNotMatch(text(delegations), /Zezwól|Odrzuć/);
+  const link = all(delegations, n => n._text === 'Otwórz zadanie #102')[0];
+  assert.ok(link);
+  link.click();
+  await h.flush();
+  assert.equal(h.get('delegations-view').hidden, true);
+  assert.equal(h.get('tasks-view').hidden, false);
+  assert.ok(h.requests.some(r => r.url === '/api/tasks/102' && r.method === 'GET'));
+  assert.match(text(h.get('details')), /Nadawca: Worker · DeepSeek Flash/);
+  const pending = h.get('pending-list');
+  assert.match(text(pending), /Worker · DeepSeek Flash/);
+  assert.match(text(pending), /Główny agent/);
+  assert.match(text(h.get('other-list')), /Nieoznaczone/);
+  const allow = all(pending.childNodes[0], n => n._text === 'Zezwól')[0];
+  assert.ok(allow);
+  allow.click();
+  await h.flush();
+  assert.deepEqual(h.requests.filter(r => r.method === 'POST').map(r => [r.url, r.payload]),
+    [['/api/tasks/102/decision', { decision: 'allow' }]]);
+});
+
+test('anulowanie delegacji wymaga potwierdzenia i wysyła tylko identyfikator karty', async () => {
+  const id = '20261127_140000_abc123';
+  const url = `/api/delegations/${id}/cancel`;
+  const h = harness({ status: status(), confirmAnswers: [false, true], taskResponses: {
+    '/api/tasks?limit=100': { tasks: [], delegations: [
+      { job_id: id, status: 'running', can_cancel: true },
+      { job_id: '20261127_140001_abc124', status: 'done', can_cancel: false },
+    ] },
+    [url]: { status: 'cancelled' },
+  } });
+  await h.click('tab-delegations');
+  const buttons = all(h.get('delegations-list'), n => n._text === 'Anuluj delegację');
+  assert.equal(buttons.length, 1);
+  buttons[0].click();
+  await h.flush();
+  assert.equal(h.requests.filter(r => r.method === 'POST').length, 0);
+  buttons[0].click();
+  await h.flush();
+  assert.deepEqual(h.requests.filter(r => r.method === 'POST'), [
+    { url, method: 'POST', payload: { confirmed: true } },
+  ]);
+});
+
+test('kropka Delegacji znika dopiero, gdy nie ma żadnej delegacji w toku', async () => {
+  const data = { tasks: [] };
+  const h = harness({ status: status(), taskResponses: { '/api/tasks?limit=100': data } });
+  const dot = h.get('delegations-active-dot');
+  const refresh = async () => { h.get('status-filter').listeners.change(); await h.flush(); };
+  await h.click('tab-tasks');
+  await refresh();
+  assert.equal(dot.hidden, true);
+
+  data.delegations = [
+    { status: 'running', phase: 'approval', pending_task_ids: [102] },
+    { status: 'running', phase: 'execution' },
+    { status: 'failed' },
+  ];
+  await refresh();
+  assert.equal(h.get('delegations-view').hidden, true);
+  assert.equal(dot.hidden, false);
+  await h.click('tab-delegations');
+  await h.click('tab-tasks');
+  assert.equal(dot.hidden, false);
+
+  data.delegations[0].status = 'done';
+  await refresh();
+  assert.equal(dot.hidden, false);
+  data.delegations[1].status = 'cancelled';
+  await refresh();
+  assert.equal(dot.hidden, true);
+});
+
+test('Zadania pokazują Flash i Pro przed zgodą na zapis, bez zmiany historycznego nadawcy', async () => {
+  const workerTask = (id, worker_label, status = 'awaiting_approval') => ({
+    id, status, kind: 'file_edit', origin: { kind: 'worker', worker_label, job_id: `job-${id}` }
+  });
+  const flash = workerTask(102, 'DeepSeek Flash');
+  const pro = workerTask(103, 'DeepSeek Pro');
+  const historical = workerTask(98, 'Archiwalny worker', 'done');
+  const h = harness({ status: status(), taskResponses: {
+    '/api/tasks?limit=100': { tasks: [flash, pro, historical] },
+    '/api/tasks/102': flash,
+    '/api/tasks/103': pro,
+  } });
+  await h.click('tab-tasks');
+  const pending = h.get('pending-list');
+  for (const [task, expected] of [[flash, 'DeepSeek Flash'], [pro, 'DeepSeek Pro']]) {
+    const label = `Nadawca: Worker · ${expected}`;
+    const card = pending.childNodes.find(n => text(n).includes(label));
+    assert.ok(card, label);
+    assert.doesNotMatch(text(card), /Ufaj/);
+    card.click();
+    await h.flush();
+    assert.ok(h.requests.some(r => r.url === `/api/tasks/${task.id}` && r.method === 'GET'));
+    assert.ok(text(h.get('details')).includes(label));
+  }
+  assert.match(text(h.get('other-list')), /Nadawca: Worker · Archiwalny worker/);
+  assert.ok(h.requests.every(r => r.method !== 'POST'));
+});
 
 test('jedna lista folderow, start obejmuje dostepne, pauza nieaktywna', async () => {
   const h = harness({ status: status() });

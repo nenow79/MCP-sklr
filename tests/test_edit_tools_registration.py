@@ -27,7 +27,9 @@ def wrappers():
         assert function.decorator_list[0].id == "register_tool"
         assert "wait" not in {a.arg for a in function.args.args}
         doc = ast.get_docstring(function)
-        assert doc and all(word in doc for word in ("panelu", "task_id", "list_tasks", ": ping", "poczekaj"))
+        required = ("panelu", "task_id", "list_tasks", ": ping")
+        assert doc and all(word in doc for word in required)
+        assert doc and ("STOP" in doc or "poczekaj" in doc)
     calls, registered = [], []
     roots, manager, transaction, lock = object(), object(), object(), object()
     response = {"success": True, "data": {"sentinel": True}}
