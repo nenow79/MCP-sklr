@@ -32,6 +32,11 @@
   <main id="tasks-view" class="layout">
     <section class="column">
       <h2>Czeka na decyzję</h2>
+      <label class="filter">
+        <input id="auto-approve-edits" type="checkbox" disabled>
+        Automatycznie akceptuj edycje i tworzenie plików oraz katalogów
+      </label>
+      <div id="auto-approve-edits-error" class="filter" role="status"></div>
       <div id="pending-list" class="task-list"></div>
 
       <div class="section-head">

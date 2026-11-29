@@ -35,7 +35,7 @@ function findAll(node, predicate, out = []) {
   return out;
 }
 
-function harness(getTasks, getDetails) {
+function harness(getTasks, getDetails, taskRequest = () => ({ tasks: getTasks() })) {
   const nodes = new Map();
   const document = {
     hidden: false, title: '', listeners: {},
@@ -50,10 +50,12 @@ function harness(getTasks, getDetails) {
     document, window: { location: { hash: '' } }, history: { replaceState() {} }, console,
     setTimeout(fn, delay) { const id = ++timerId; timers.set(id, { fn, delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
-    fetch(url) {
+    fetch(url, options) {
       const match = /^\/api\/tasks\/(\d+)$/.exec(url);
-      const data = match ? getDetails(Number(match[1])) : { tasks: getTasks() };
-      return Promise.resolve({ status: 200, json: () => Promise.resolve({ success: true, data }) });
+      const result = match ? getDetails(Number(match[1])) : taskRequest(url, options);
+      return Promise.resolve(result).then((data) => ({
+        status: 200, json: () => Promise.resolve({ success: true, data })
+      }));
     }
   };
   vm.runInNewContext(source, context, { filename: 'app.js' });
@@ -90,6 +92,45 @@ const details = (id, extra = {}, payload = {}) => ({
 });
 
 const diffPre = (box) => findAll(box, (n) => n.className === 'diff')[0];
+
+test('checkbox potwierdza zapis i pomija opóźniony stan pollingu', async () => {
+  let finishPoll;
+  let finishSave;
+  let holdPoll = false;
+  let enabled = true;
+  const h = harness(() => [], null, (url, options) => {
+    if (url === '/api/tasks/auto-approve-edits') {
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { enabled: false });
+      return new Promise(resolve => {
+        finishSave = () => {
+          enabled = false;
+          resolve({ auto_approve_edits: enabled });
+        };
+      });
+    }
+    const data = { tasks: [], auto_approve_edits: enabled };
+    if (holdPoll) return new Promise(resolve => { finishPoll = () => resolve(data); });
+    return data;
+  });
+  await h.flush();
+  const checkbox = h.nodes.get('auto-approve-edits');
+  assert.equal(checkbox.checked, true);
+  holdPoll = true;
+  await h.poll();
+
+  checkbox.checked = false;
+  checkbox.listeners.change({ currentTarget: checkbox });
+  assert.equal(checkbox.disabled, true);
+  assert.equal(checkbox.checked, true);
+  finishSave();
+  await h.flush();
+  assert.equal(checkbox.disabled, false);
+  assert.equal(checkbox.checked, false);
+  finishPoll();
+  await h.flush();
+  assert.equal(checkbox.checked, false);
+});
 
 test('polling z tymi samymi danymi nie przebudowuje list ani szczegółów', async () => {
   const h = harness(() => [summary(1)], (id) => details(id));

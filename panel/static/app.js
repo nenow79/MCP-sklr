@@ -14,6 +14,8 @@
     audioCtx: null,
     pollTimer: null,
     refreshPromise: null, // wspólne żądanie dla pollingu i akcji UI
+    autoApproveChange: 0, // zmienia się na początku i końcu zapisu, aby odrzucić opóźniony polling
+    autoApproveSaving: false,
     tickPromise: null,    // tylko jedna pętla planuje następny timer
     stopped: false,
     tab: "tasks",
@@ -70,6 +72,7 @@
 
   function authFailed() {
     state.stopped = true;
+    if ($("auto-approve-edits")) { $("auto-approve-edits").disabled = true; }
     if (typeof window.dispatchEvent === "function") {
       window.dispatchEvent(new Event("panel-auth-failed"));
     }
@@ -315,9 +318,41 @@
 
   // --- odświeżanie ---
 
+  function syncAutoApproveEdits(enabled) {
+    var checkbox = $("auto-approve-edits");
+    if (checkbox && typeof enabled === "boolean") {
+      checkbox.checked = enabled;
+      checkbox.disabled = false;
+    }
+  }
+
+  function changeAutoApproveEdits(event) {
+    var checkbox = event.currentTarget;
+    var enabled = checkbox.checked;
+    var error = $("auto-approve-edits-error");
+    checkbox.checked = !enabled;
+    checkbox.disabled = true;
+    error.textContent = "";
+    state.autoApproveChange++;
+    state.autoApproveSaving = true;
+    api("POST", "/api/tasks/auto-approve-edits", { enabled: enabled }).then(function (res) {
+      if (res.status === 401) { authFailed(); return; }
+      if (res.status !== 200 || !res.json.success || res.json.data.auto_approve_edits !== enabled) {
+        throw new Error("Zmiana niepotwierdzona");
+      }
+      if (!state.stopped) { syncAutoApproveEdits(enabled); }
+    }).catch(function () {
+      error.textContent = "Nie udało się potwierdzić zmiany. Sprawdź stan pola po odświeżeniu.";
+    }).finally(function () {
+      state.autoApproveChange++;
+      state.autoApproveSaving = false;
+    });
+  }
+
   function refresh() {
     if (state.stopped) { return Promise.resolve(); }
     if (state.refreshPromise) { return state.refreshPromise; }
+    var autoApproveChange = state.autoApproveChange;
     state.refreshPromise = api("GET", "/api/tasks?limit=100").then(function (res) {
       if (res.status === 401) { authFailed(); return; }
       if (res.status !== 200 || !res.json.success) {
@@ -325,6 +360,9 @@
         return;
       }
       hideBanner();
+      if (!state.autoApproveSaving && autoApproveChange === state.autoApproveChange) {
+        syncAutoApproveEdits(res.json.data.auto_approve_edits);
+      }
       var tasks = res.json.data.tasks;
       var filter = $("status-filter").value;
       var pending = tasks.filter(function (t) { return t.status === "awaiting_approval"; });
@@ -541,7 +579,7 @@
     row(dl, "Timeout", task.timeout + " s");
     row(dl, "Komenda", task.command && task.command.length ? JSON.stringify(task.command) : "-", true);
     row(dl, "Powód pytania", task.approval_reason, true);
-    row(dl, "Decyzja", task.decision);
+    row(dl, "Decyzja", task.decision === "auto_allow" ? "Zaakceptowano automatycznie" : task.decision);
     row(dl, "Utworzone", fmtTime(task.created_at));
     row(dl, "Start", fmtTime(task.started_at));
     row(dl, "Koniec", fmtTime(task.finished_at));
@@ -2139,6 +2177,9 @@
     initSession();
     $("notify-btn").addEventListener("click", enableNotifications);
     $("status-filter").addEventListener("change", function () { refresh(); });
+    if ($("auto-approve-edits")) {
+      $("auto-approve-edits").addEventListener("change", changeAutoApproveEdits);
+    }
     $("tab-tasks").addEventListener("click", function () { showTab("tasks"); });
     if ($("tab-delegations")) {
       $("tab-delegations").addEventListener("click", function () { showTab("delegations"); });

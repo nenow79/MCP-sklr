@@ -201,6 +201,25 @@ def test_session_exchange_requires_origin(env):
 
 # --- lista i szczegóły ---
 
+def test_auto_approve_edits_setting_requires_panel_session_and_origin(env):
+    url = "/api/tasks/auto-approve-edits"
+
+    def current():
+        response = env.client.get("/api/tasks", headers=env.read_headers)
+        return response.json()["data"]["auto_approve_edits"]
+
+    assert current() is False
+    assert env.client.post(url, headers={"Origin": ORIGIN}, json={"enabled": True}).status_code == 401
+    assert env.client.post(url, headers=env.read_headers, json={"enabled": True}).status_code == 403
+    assert env.client.post(url, headers=env.headers, json={"enabled": "true"}).status_code == 400
+    assert current() is False
+    for enabled in (True, False):
+        response = env.client.post(url, headers=env.headers, json={"enabled": enabled})
+        assert response.status_code == 200
+        assert response.json()["data"]["auto_approve_edits"] is enabled
+        assert current() is enabled
+
+
 def test_list_tasks_summary_without_output(env):
     t = env.submit()
     r = env.client.get("/api/tasks", headers=env.read_headers)

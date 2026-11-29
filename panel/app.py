@@ -302,7 +302,8 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
         except ValueError:
             return _err("Parametr limit musi być liczbą całkowitą.", 400)
         limit = max(1, min(limit, MAX_LIMIT))
-        tasks = await run_in_threadpool(manager.list, status, limit)
+        tasks, auto_approve_edits = await run_in_threadpool(
+            lambda: (manager.list(status, limit), manager.auto_approve_edits))
         summaries = []
         for task in tasks:
             summary = task.to_summary()
@@ -310,11 +311,19 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
                     and task.payload.get("mode") == "research"):
                 summary["research_scope"] = task.payload.get("workdir")
             summaries.append(summary)
-        data = {"count": len(tasks), "tasks": summaries}
+        data = {"count": len(tasks), "tasks": summaries,
+                "auto_approve_edits": auto_approve_edits}
         if delegation_jobs_dir is not None:
             pending = {t.id for t in tasks if t.status == TaskStatus.AWAITING_APPROVAL}
             data["delegations"] = await run_in_threadpool(read_delegations, delegation_jobs_dir, pending)
         return _ok(data)
+
+    async def set_auto_approve_edits(request: Request) -> JSONResponse:
+        body = await _json_body(request)
+        if body is None or set(body) != {"enabled"} or type(body["enabled"]) is not bool:
+            return _err("Pole 'enabled' musi być true lub false.", 400)
+        enabled = await run_in_threadpool(manager.set_auto_approve_edits, body["enabled"])
+        return _ok({"auto_approve_edits": enabled})
 
     async def stop_delegation(request: Request) -> JSONResponse:
         if delegation_jobs_dir is None:
@@ -591,6 +600,7 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
     routes = [
         Route(SESSION_PATH, create_session, methods=["POST"]),
         Route("/api/tasks", list_tasks, methods=["GET"]),
+        Route("/api/tasks/auto-approve-edits", set_auto_approve_edits, methods=["POST"]),
         Route("/api/tasks/{task_id}", get_task, methods=["GET"]),
         Route("/api/tasks/{task_id}/decision", decide, methods=["POST"]),
         Route("/api/tasks/{task_id}/cancel", cancel, methods=["POST"]),

@@ -6,6 +6,10 @@ tags: [sklr, project-state, sessions, autonomy, windows, testing]
 ---
 # Aktualny stan — profile projektów: testy wybranego zakresu i zapis sklr potwierdzone
 
+## Zadania — automatyczna akceptacja edycji i tworzenia
+
+Panel udostępnia w zakładce Zadania ustawienie obowiązujące do restartu sklr. Obejmuje nowe niewrażliwe edycje oraz tworzenie plików, katalogów i drzew. Decyzja `auto_allow` jest widoczna w szczegółach zadania. Testy widoku z atrapą DOM zaliczyły 7 przypadków, w tym odznaczenie przy opóźnionym odświeżeniu. Szerszy przebieg testów panelu zakończył się wynikiem 8 z 9 plików. Asercja formularza stdio na polu `stdio_mode` nie przechodzi również na HEAD sprzed zmiany. Przypadki pytest dla zakresu zgody i zabezpieczeń API oczekują na przebiegi RED/GREEN.
+
 ## Delegacja do workera — oznaczony Flash potwierdzony na Windows
 
 [Kontrakt (draft)](../specs/worker-delegation-proposal.md). Commit `065f3fd` (lokalny, bez push): `task_origins` w `tasks/store.py`, `server/worker_registry.py`, `server/worker_start_adapter.py` i trzy pliki testów. Wyniki uruchomione ręcznie przez użytkownika, każdy plik osobno: `test_task_origins.py` 3 passed, `test_worker_registry.py` 6 passed, `test_worker_start_adapter.py` 10 passed. To logika izolowana na atrapach i tymczasowych bazach SQLite; nie jest to pełna regresja repo ani odbiór panelu/Windows.

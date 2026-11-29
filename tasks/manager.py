@@ -34,6 +34,19 @@ EXTERNAL_SUMMARY = "Wynik zewnętrznego MCP dostępny wyłącznie w pamięci prz
 MAX_SAFE_ERROR_CHARS = 200  # komunikat błędu z kodu adaptera; nigdy z treści argumentów/wyniku
 
 
+def _eligible_for_edit_auto_approval(fields: Dict[str, Any]) -> bool:
+    if fields.get("sensitive") is not False:
+        return False
+    kind = fields.get("kind")
+    if kind in ("file_edit", "tree_create"):
+        return True
+    payload = fields.get("payload", {})
+    if kind == "file_write":
+        files = payload.get("files", [])
+        return len(files) == 1 and files[0].get("created") is True
+    return kind == "folder" and payload.get("action") == "create"
+
+
 class QueueFullError(Exception):
     pass
 
@@ -125,6 +138,7 @@ class TaskManager:
         self._ctx: Dict[int, _Ctx] = {}
         self._workers = []
         self._stopped = False
+        self._auto_approve_edits = False
         self._volatile = volatile_store if volatile_store is not None else VolatileResultStore()
         approval.bind(self.resolve_approval)
 
@@ -133,6 +147,16 @@ class TaskManager:
         return self._max_wait_s
 
     # --- publiczne API ---
+    @property
+    def auto_approve_edits(self) -> bool:
+        with self._cond:
+            return self._auto_approve_edits
+
+    def set_auto_approve_edits(self, enabled: bool) -> bool:
+        with self._cond:
+            self._auto_approve_edits = enabled
+            return self._auto_approve_edits
+
     def submit_worker_start(self, request, *, roots):
         with self._cond:
             if self._worker_queue_start is None or not self._worker_queue_start.enabled:
@@ -224,6 +248,10 @@ class TaskManager:
                        + len(self._store.list(TaskStatus.QUEUED, self._max_queued)))
             if pending >= self._max_queued:
                 raise QueueFullError(f"Kolejka pełna ({self._max_queued} zadań oczekuje).")
+            if (needs_approval and self._auto_approve_edits and _worker_auth is None
+                    and _eligible_for_edit_auto_approval(fields)):
+                fields = dict(fields, decision="auto_allow", decided_at=now_iso())
+                needs_approval = False
             status = TaskStatus.AWAITING_APPROVAL if needs_approval else TaskStatus.QUEUED
             # No executor/context/queue entry exists until association succeeds.
             # Separate SQLite stores: on partial failure keep a safe terminal

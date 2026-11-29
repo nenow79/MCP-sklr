@@ -14,6 +14,8 @@ from server import edit_tools as et
 from server.edit_tools import create_file_impl, edit_file_impl
 from server.file_changes import SensitivePolicy
 from server.file_transaction import FileTransaction
+from server.folder_tools import manage_folder_impl
+from server.tree_tools import create_tree_impl
 from state import load_config
 from tasks.approval import ApprovalService
 from tasks.manager import TaskManager
@@ -83,6 +85,53 @@ def sqlite_dump(env):
 def decide(env, task_id, decision="allow", wait=5):
     env.approval.resolve(task_id, decision)
     return env.manager.wait(task_id, wait)
+
+
+def test_auto_approve_edits_applies_to_new_tasks_only(env):
+    path = put(env.app)
+    pending = edit(env, [change(new="pending")])["data"]["task_id"]
+    assert env.manager.get(pending).status.value == "awaiting_approval"
+
+    env.manager.set_auto_approve_edits(True)
+    operations = (
+        lambda: edit(env, [change()]),
+        lambda: create(env, "created.txt", "created"),
+        lambda: create_tree_impl(env.registry, env.manager, env.store.lock,
+                                 directories=["tree"], files=[{"filepath": "tree/data.txt", "content": "tree"}]),
+        lambda: manage_folder_impl(env.registry, env.manager, env.store.lock, "create", "folder"),
+    )
+    for operation in operations:
+        result = operation()
+        assert result["success"], result
+        task = env.manager.wait(result["data"]["task_id"], 5)
+        assert task.status.value == "done", task
+        assert task.decision == "auto_allow" and task.decided_at
+
+    assert env.manager.get(pending).status.value == "awaiting_approval"
+    assert path.read_bytes() == b"new"
+    assert (env.app / "created.txt").read_text() == "created"
+    assert (env.app / "tree" / "data.txt").read_text() == "tree"
+    assert (env.app / "folder").is_dir()
+
+    env.manager.set_auto_approve_edits(False)
+    assert edit(env, [change(old="new", new="after")])["data"]["status"] == "awaiting_approval"
+
+
+def test_auto_approve_edits_preserves_manual_approval_for_overwrite_rename_and_sensitive(env):
+    put(env.app)
+    put(env.app, "guarded.txt")
+    (env.app / "folder").mkdir()
+    env.manager.set_auto_approve_edits(True)
+
+    overwrite = create(env, "a.txt", "replace", overwrite=True)
+    rename = manage_folder_impl(env.registry, env.manager, env.store.lock, "rename", "folder", "renamed")
+    sensitive = edit(env, [change(filepath="guarded.txt")],
+                     policy=SensitivePolicy(patterns=("guarded.txt",)))
+    assert sensitive["data"]["sensitive"]
+    for result in (overwrite, rename, sensitive):
+        assert result["success"], result
+        assert result["data"]["status"] == "awaiting_approval"
+        assert not env.manager.get(result["data"]["task_id"]).decision
 
 
 def test_multiple_matches_hint_advises_narrowing(tmp_path):
