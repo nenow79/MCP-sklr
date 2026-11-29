@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sklr — podgląd delegacji</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #202b3c; background: #f4f6fa; }
+    body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+    h1, h2, h3 { margin: 0 0 .5rem; }
+    p { margin: .35rem 0 .75rem; }
+    nav { display: flex; gap: .5rem; margin: 1.25rem 0; }
+    article { background: white; border: 1px solid #ccd4df; border-radius: .65rem; padding: 1rem; margin: .75rem 0; }
+    button { font: inherit; cursor: pointer; padding: .35rem .75rem; border-radius: .35rem; border: 1px solid #657389; color: inherit; background: white; }
+    button[aria-current="page"] { background: #203555; color: white; }
+    button:focus-visible { outline: 3px solid #145ec5; outline-offset: 2px; }
+    .tag { display: inline-block; border-radius: .35rem; padding: .08rem .45rem; background: #e6edf8; }
+    .note { color: #4e5d70; }
+  </style>
+</head>
+<body>
+  <h1>sklr</h1>
+  <p class="note">Podgląd na danych fikcyjnych. Decyzje niczego nie uruchamiają i znikają po odświeżeniu.</p>
+  <nav aria-label="Widoki panelu">
+    <button type="button" data-view="tasks" aria-current="page" aria-controls="tasks">Zadania</button>
+    <button type="button" data-view="delegations" aria-controls="delegations">Delegacje</button>
+  </nav>
+  <main>
+    <section id="tasks" aria-labelledby="tasks-title">
+      <h2 id="tasks-title">Zadania</h2>
+      <article>
+        <h3>#101 · Utworzenie pliku z notatkami</h3>
+        <p>Nadawca: <span class="tag">Główny agent</span></p>
+        <p role="status">Oczekuje na zgodę</p>
+        <div class="actions" aria-label="Decyzja dla zadania 101">
+          <button type="button" data-decision="Zezwolono">Zezwól</button>
+          <button type="button" data-decision="Odrzucono">Odrzuć</button>
+        </div>
+      </article>
+      <article>
+        <h3>#102 · Aktualizacja testu</h3>
+        <p>Nadawca: <span class="tag">Worker · DeepSeek Flash</span> · <button type="button" data-view="delegations">Delegacja #D-01</button></p>
+        <p role="status">Oczekuje na zgodę</p>
+        <div class="actions" aria-label="Decyzja dla zadania 102">
+          <button type="button" data-decision="Zezwolono">Zezwól</button>
+          <button type="button" data-decision="Odrzucono">Odrzuć</button>
+        </div>
+      </article>
+      <article>
+        <h3>#099 · Wcześniejsze zadanie</h3>
+        <p>Nadawca: <span class="tag">Nieoznaczone</span> · Zakończone</p>
+      </article>
+    </section>
+    <section id="delegations" aria-labelledby="delegations-title" hidden>
+      <h2 id="delegations-title">Delegacje</h2>
+      <article>
+        <h3>#D-01 · Sprawdź regresję importu CSV</h3>
+        <p>Worker: DeepSeek Flash · Status: <span class="tag">W toku</span></p>
+        <p>Katalog roboczy: <code>projekt-demo</code></p>
+        <p id="related-task">Powiązane zadanie #102 oczekuje na zgodę.</p>
+        <button type="button" data-view="tasks">Przejdź do Zadań</button>
+      </article>
+    </section>
+  </main>
+  <script>
+    const navButtons = document.querySelectorAll('nav [data-view]');
+    for (const button of document.querySelectorAll('[data-view]')) {
+      button.addEventListener('click', () => {
+        const view = button.dataset.view;
+        for (const tab of navButtons) {
+          const selected = tab.dataset.view === view;
+          document.getElementById(tab.dataset.view).hidden = !selected;
+          if (selected) {
+            tab.setAttribute('aria-current', 'page');
+            tab.focus();
+          } else {
+            tab.removeAttribute('aria-current');
+          }
+        }
+      });
+    }
+    for (const button of document.querySelectorAll('[data-decision]')) {
+      button.addEventListener('click', () => {
+        const status = button.closest('article').querySelector('[role="status"]');
+        status.textContent = button.dataset.decision + ' (próba)';
+        if (button.closest('article').querySelector('[data-view="delegations"]')) {
+          document.getElementById('related-task').textContent = 'Zadanie #102: ' + status.textContent + '.';
+        }
+        status.tabIndex = -1;
+        status.focus();
+        button.closest('.actions').hidden = true;
+      });
+    }
+  </script>
+</body>
+</html>

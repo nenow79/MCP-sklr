@@ -4,6 +4,7 @@ import atexit
 import csv
 import json
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -44,6 +45,22 @@ def _summarize_error(error: Any) -> str:
     """Zapisuje krótki, jednoliniowy opis błędu bez tracebacku."""
     summary = " ".join(str(error).split())
     return summary[:240] if summary else "unknown"
+
+
+_SAFE_ERROR_CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+
+
+def _confidential_error_summary(result: Any) -> str:
+    """Z telemetrii poufnej przepuszcza wyłącznie maszynowy kod błędu.
+
+    Pole "error" bezpiecznych narzędzi poufnych zawiera stały kod (np.
+    REVISION_CONFLICT). Dowolną inną treść — w tym potencjalnie prywatny
+    tekst — zastępuje stałym opisem, więc do CSV nie trafia nic poufnego.
+    """
+    error = result.get("error") if isinstance(result, dict) else None
+    if isinstance(error, str) and _SAFE_ERROR_CODE.match(error):
+        return error
+    return "Błąd narzędzia poufnego."
 
 
 def _cleanup_expired_logs() -> None:
@@ -164,6 +181,8 @@ def track_mcp_tool(
     Odczytujemy tylko zewnętrzną flagę success; wynik zwracamy bez zmiany.
     Wyjątek propaguje jak dotychczas, ale telemetria nie zapisuje jego treści
     ani nazwy klasy. Poufne narzędzie musi niezależnie zapewniać safe errors.
+    W błędzie poufnego telemetria zapisuje wyłącznie maszynowy kod z pola
+    "error" (wzorzec [A-Z][A-Z0-9_]{2,63}); inną treść zastępuje stałym opisem.
     """
     if type(confidential) is not bool:
         raise ValueError("confidential musi być bool.")
@@ -180,7 +199,7 @@ def track_mcp_tool(
             success = not (isinstance(result, dict) and result.get("success") is False)
             if not success:
                 error_type = "tool_error"
-                error_summary = ("Błąd narzędzia poufnego." if confidential
+                error_summary = (_confidential_error_summary(result) if confidential
                                  else _summarize_error(result.get("error")))
             return result
         except Exception as error:

@@ -70,6 +70,21 @@ def test_confidential_tool_error_uses_constant_summary(monkeypatch):
     assert SECRET not in json.dumps(record)
 
 
+def test_confidential_tool_error_logs_safe_machine_code(monkeypatch):
+    wrapped, captured = decorate(
+        monkeypatch,
+        lambda: {"success": False, "error": "REVISION_CONFLICT"},
+        confidential=True,
+    )
+
+    result = wrapped()
+    assert result["success"] is False
+    record = captured.records[0]
+    assert record["input_bytes"] == "" and record["output_bytes"] == ""
+    assert record["error_type"] == "tool_error"
+    assert record["error_summary"] == "REVISION_CONFLICT"
+
+
 def test_confidential_exception_propagates_without_telemetry_leak(monkeypatch):
     calls = []
     monkeypatch.setattr("telemetry._json_size_bytes", lambda value: calls.append(value))
