@@ -328,6 +328,9 @@ def start_worker(root: str, brief: str, model: str = 'flash', *, mode: str = 'wr
     Domyślny tryb write wymaga roota rw. Zapisy podlegają osobnej decyzji.
     Research wymaga istniejącego względnego podkatalogu (subpath) i udostępnia
     workerowi tylko odczyt i wyszukiwanie w tym podkatalogu.
+    Status analizy i raport sprawdzaj przez get_task z tym samym task_id.
+    Stan done zadania startowego potwierdza zlecenie startu. Przy unconfirmed
+    launcher mógł już uruchomić workera, więc nie ponawiaj startu automatycznie.
     W briefie nie umieszczaj sekretów ani poufnych wyników.
     """
     from roots import RootError
@@ -398,7 +401,7 @@ def call_external_mcp_tool(alias: str, tool_name: str, arguments: Dict[str, Any]
 
 
 @register_confidential_tool
-def get_task(task_id: int) -> Dict[str, Any]:
+def get_task(task_id: int, include_report: bool = False) -> Dict[str, Any]:
     """
     Zwraca pełne dane zadania z kolejki (status, skrypt, argumenty, decyzja, exit_code, stdout, stderr,
     błąd). Statusy: awaiting_approval, queued, running, done, failed, rejected, timed_out, cancelled,
@@ -408,8 +411,12 @@ def get_task(task_id: int) -> Dict[str, Any]:
     dostępu oznaczają brak wyniku, a nowe ujawnienie wymaga nowej zgody użytkownika.
     Zadania external_mcp mają osobny external_result (available/unavailable/denied),
     JSON w data.content, TTL 5 min. Wyłączenie/usunięcie lub zmiana połączenia blokuje dostęp.
+    Dla worker_start data.status opisuje zadanie startowe. W aktywnej sesji
+    worker_result opisuje potwierdzenie (pending/confirmed/unconfirmed), stan
+    joba Aico i dostępność raportu. Ustaw include_report=True, by odebrać
+    zamaskowaną treść dostępnego raportu, także przy statusie Aico unreported.
     """
-    return task_tools.get_task_impl(TASK_MANAGER, task_id)
+    return task_tools.get_task_impl(TASK_MANAGER, task_id, include_report=include_report)
 
 
 @register_tool

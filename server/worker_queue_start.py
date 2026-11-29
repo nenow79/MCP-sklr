@@ -1,5 +1,6 @@
 """Wewnętrzny adapter startu; konfiguracja i wykonawca wyłącznie z serwera."""
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -17,6 +18,8 @@ class WorkerQueueStart:
     launch: Callable
     ttl_seconds: float
     enabled: bool = DEFAULT_ENABLED
+    read_confirmation: Optional[Callable] = None
+    artifacts: object = None
 
     def prepare(self):
         return verify_launcher(self.launcher_path, self.pinned_sha256) if self.enabled is True else None
@@ -44,10 +47,10 @@ class WorkerQueueStart:
                                    root_alias=request.root_alias if request is not None else None, **options)
 
     def dispatch(self, source, issued, **launch_fields):
-        """Zleca start bez czekania, bez ponownego odczytu ścieżki ani publikacji wyniku."""
+        """Zleca start i zwraca odroczony odczyt potwierdzenia, jeśli go skonfigurowano."""
         try:
-            self.launch(source=source, extra_env={'SKLR_WORKER_TOKEN': issued.token}, **launch_fields)
+            child = self.launch(source=source, extra_env={'SKLR_WORKER_TOKEN': issued.token}, **launch_fields)
         except Exception:
             self.registry.revoke(issued.job_id)
-            return False
-        return True
+            return False, None
+        return True, partial(self.read_confirmation, child) if self.read_confirmation is not None else None

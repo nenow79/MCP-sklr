@@ -14,13 +14,14 @@ exec(compile(source, path, 'exec'), {'__name__': '__main__', '__file__': path, '
 '''
 
 
-def launch_verified(*, launcher_path: Path, source: bytes, extra_env, args=()):
+def launch_verified(*, launcher_path: Path, source: bytes, extra_env, args=(), capture_confirmation=False):
     """Ścieżka jest metadanymi, nie źródłem kodu. Nie czeka na koniec procesu."""
     env = os.environ.copy()
     env.update(extra_env)
     child = subprocess.Popen(
-        [sys.executable, '-I', '-c', _BOOTSTRAP, str(launcher_path), *args],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        [sys.executable, '-I', '-u', '-c', _BOOTSTRAP, str(launcher_path), *args],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE if capture_confirmation else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         shell=False, env=env,
     )
     try:
@@ -30,6 +31,10 @@ def launch_verified(*, launcher_path: Path, source: bytes, extra_env, args=()):
         finally:
             with_pipe.close()
     except Exception:
-        child.kill()
+        try:
+            child.kill()
+        finally:
+            if capture_confirmation and child.stdout is not None:
+                child.stdout.close()
         raise RuntimeError('Nie udało się przekazać zweryfikowanej treści launchera.') from None
     return child

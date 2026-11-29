@@ -1,4 +1,4 @@
-"""Filesystem boundary for an approved research directory."""
+"""Pinned local filesystem boundary used for approved worker paths."""
 import ntpath
 import os
 import stat
@@ -62,39 +62,30 @@ def _open_posix(parts, *, directory, parent_fd=None, anchor=None):
 
 
 @dataclass(frozen=True)
-class ResearchScope:
-    root_alias: str
-    root_path: Path
+class PinnedDirectory:
     path: Path
     identity: tuple[int, int]
 
     @classmethod
-    def pin(cls, root, subpath):
-        parts = relative_parts(subpath)
-        if is_excluded(parts):
-            raise PathError('Podkatalog jest wykluczony z trybu research.')
-        base = Path(root.path)
-        if not base.is_absolute():
-            raise PathError('Root workera musi być ścieżką bezwzględną.')
-        path = base.joinpath(*parts)
+    def pin(cls, path):
         info = _checked(path)
         if not stat.S_ISDIR(info.st_mode):
-            raise PathError('Zakres research musi wskazywać istniejący podkatalog.')
-        return cls(root.alias, base, path, _identity(info))
+            raise PathError('Zakres musi wskazywać istniejący katalog.')
+        return cls(path, _identity(info))
 
-    def verify(self, roots):
-        root = roots.resolve(self.root_alias)
-        if root.alias != self.root_alias or root.mode not in MODES or Path(root.path) != self.root_path:
-            raise PathError('Zatwierdzony root workera zmienił się.')
-        self._verify_directory()
+    def child_directory(self, parts):
+        info = self.stat(parts)
+        if not stat.S_ISDIR(info.st_mode):
+            raise PathError('Ścieżka nie wskazuje katalogu.')
+        return PinnedDirectory(self.path.joinpath(*parts), _identity(info))
 
-    def _verify_directory(self):
+    def verify_directory(self):
         info = _checked(self.path)
         if not stat.S_ISDIR(info.st_mode) or _identity(info) != self.identity:
             raise PathError('Zatwierdzony katalog workera zmienił się.')
 
     def stat(self, parts):
-        self._verify_directory()
+        self.verify_directory()
         return _checked(self.path.joinpath(*parts))
 
     def _verify_entry(self, parts, expected):
@@ -149,6 +140,29 @@ class ResearchScope:
         if len(raw) > limit:
             raise PathError('Plik przekracza limit odczytu.')
         return raw
+
+
+@dataclass(frozen=True)
+class ResearchScope(PinnedDirectory):
+    root_alias: str
+    root_path: Path
+
+    @classmethod
+    def pin(cls, root, subpath):
+        parts = relative_parts(subpath)
+        if is_excluded(parts):
+            raise PathError('Podkatalog jest wykluczony z trybu research.')
+        base = Path(root.path)
+        if not base.is_absolute():
+            raise PathError('Root workera musi być ścieżką bezwzględną.')
+        directory = PinnedDirectory.pin(base.joinpath(*parts))
+        return cls(directory.path, directory.identity, root.alias, base)
+
+    def verify(self, roots):
+        root = roots.resolve(self.root_alias)
+        if root.alias != self.root_alias or root.mode not in MODES or Path(root.path) != self.root_path:
+            raise PathError('Zatwierdzony root workera zmienił się.')
+        self.verify_directory()
 
 
 def _windows_final_path(fd):

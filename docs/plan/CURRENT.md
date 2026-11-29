@@ -40,6 +40,10 @@ Ustawienie edycji obejmuje teraz również nowe niewrażliwe pliki tworzone prze
 - Aico na atrapach: **41 testów i 6 podtestów zaliczonych**. Bez Px, BMF i uruchamiania serwerów.
 - **Research Windows #4920:** po ręcznym `Allow` Flash przeczytał `backlog.md` w trzech fragmentach i wyszukał `Research` w zatwierdzonym `sklr/docs/plan`. Delegacja zakończyła się `done`, powstał raport aico z odnośnikami do źródeł i nie zgłoszono zapisu. Nie wszystkie numery linii w raporcie były poprawne. Odbiór junctionów nadal pozostaje w backlogu.
 
+### Stan analizy i raport po `task_id`
+
+Kod sklr wiąże nowy `worker_start` z potwierdzeniem przypiętego launchera i udostępnia stan analizy oraz raport przez poufne `get_task`. Dodano regresję na lokalnym launcherze testowym, syntetycznych artefaktach i tymczasowych bazach SQLite. RED i GREEN oczekują na uruchomienie na Windows. [Kontrakt](../specs/worker-delegation-proposal.md#stan-analizy-i-raport-dla-agenta-głównego)
+
 ## External MCP — persistent stdio: silnik i P3c-A/B/C1 odebrane w ograniczonym zakresie
 
 [Kontrakt](../specs/external-mcp-persistent-stdio-proposal.md) i etapy P1–P5 zaakceptowane (#2741); stable oznacza wymagania, nie verified runtime. Zadania: [backlog](backlog.md), sekcja „External MCP — opcjonalne utrzymywane stdio”. Dawne przebiegi zachowano w [archiwum](../archive/persistent-stdio-context-before-cleanup.md); nie czytać go na zwykły start.

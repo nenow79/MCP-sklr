@@ -125,6 +125,7 @@ class TaskManager:
                  session_controller: Optional[SessionController] = None, *,
                  worker_queue_start=None):
         self._worker_queue_start = worker_queue_start
+        self._worker_job_ids: Dict[int, str] = {}
         self._store = store
         self._approval = approval
         # Lock order: manager condition -> controller -> stores. Controller
@@ -333,6 +334,38 @@ class TaskManager:
 
     def get(self, task_id: int) -> Optional[Task]:
         return self._store.get(task_id)
+
+    def get_worker_result(self, task: Task, *, include_report: bool) -> dict:
+        """Read artifacts outside queue/session locks, with admission at both ends."""
+        denied = {'state': 'denied'}
+        if self._sessions is None or task.kind != 'worker_start':
+            return denied
+        try:
+            with self._cond, self._sessions.worker_start_admission(task.id) as scope:
+                if self._stopped:
+                    return denied
+                job_id = self._worker_job_ids.get(task.id) if task.status == TaskStatus.DONE else None
+                if job_id is None:
+                    return {
+                        'confirmation': 'unconfirmed' if task.is_terminal else 'pending',
+                        'job': {'state': 'unavailable'}, 'report': {'state': 'unavailable'},
+                    }
+                artifacts = self._worker_queue_start.artifacts
+                if artifacts is None:
+                    return {
+                        'confirmation': 'confirmed', 'job': {'state': 'not_configured'},
+                        'report': {'state': 'not_configured'},
+                    }
+
+            job, report = artifacts.read(job_id, include_report=include_report)
+
+            with self._cond, self._sessions.worker_start_admission(task.id) as current_scope:
+                if (not self._stopped and current_scope == scope
+                        and self._worker_job_ids.get(task.id) == job_id):
+                    return {'confirmation': 'confirmed', 'job': job, 'report': report}
+        except SessionBlocked:
+            pass
+        return denied
 
     def get_worker_write_status(self, token, *, start_task_id: int, task_id: int) -> Optional[TaskStatus]:
         """Return a status only while both task links and worker credentials are current."""
@@ -563,6 +596,7 @@ class TaskManager:
                 raise TaskStateError('Session coordination unavailable.')
             with self._sessions._lock:
                 self._sessions.request_end_internal(sid, revision)
+                self._worker_job_ids.clear()
                 try:
                     for link in self._sessions._store.list_task_links(sid):
                         task = self._store.get(link.task_id)
@@ -673,6 +707,7 @@ class TaskManager:
             if self._stopped:
                 return
             self._stopped = True
+            self._worker_job_ids.clear()
             if self._sessions is not None:
                 self._sessions.stop_admissions()
             autopilot = getattr(self._sessions, '_autopilot', None)
@@ -787,6 +822,7 @@ class TaskManager:
     def _execute_worker_start(self, task_id, task, ctx):
         integration = self._worker_queue_start
         error = 'Start workera niedopuszczony.'
+        receive_confirmation = None
         try:
             source = integration.prepare() if integration is not None else None
             issued = None
@@ -813,7 +849,8 @@ class TaskManager:
                                         launch_fields = {'workdir': request.resolve_workdir(roots),
                                                          'brief': request.brief,
                                                          'model': request.variant.launcher_model}
-                                    error = '' if integration.dispatch(source, issued, **launch_fields) else 'Nie udało się uruchomić workera.'
+                                    started, receive_confirmation = integration.dispatch(source, issued, **launch_fields)
+                                    error = '' if started else 'Nie udało się uruchomić workera.'
                                     dispatched = True
                 finally:
                     if not dispatched:
@@ -823,8 +860,25 @@ class TaskManager:
         except Exception:
             # Poświadczenia i szczegóły środowiska nie należą do wyniku zadania.
             error = 'Nie udało się uruchomić workera.'
-        self._finish(task_id, TaskStatus.FAILED if error else TaskStatus.DONE,
-                     error=error, exit_code=1 if error else 0)
+
+        job_id = None
+        if receive_confirmation is not None:
+            try:
+                job_id = receive_confirmation()
+            except Exception:
+                # Launcher mógł już wystartować. Odrzuć tylko potwierdzenie.
+                pass
+
+        with self._cond:
+            self._finish(task_id, TaskStatus.FAILED if error else TaskStatus.DONE,
+                         error=error, exit_code=1 if error else 0)
+            if job_id is not None and not error and not self._stopped:
+                try:
+                    with self._sessions.worker_start_admission(task_id) as current_scope:
+                        if current_scope == scope:
+                            self._worker_job_ids[task_id] = job_id
+                except SessionBlocked:
+                    pass
 
     def _execute_autopilot(self, task_id, task, ctx):
         from autopilot.context import CURRENT

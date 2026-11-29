@@ -34,6 +34,7 @@
     "open_browser": true
   },
   "worker_delegation_enabled": false,
+  "worker_jobs_dir": null,
   "work_sessions": {
     "enabled": false
   },

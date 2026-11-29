@@ -189,7 +189,7 @@ def run_skill_script_impl(
         return _error(str(e))
 
 
-def get_task_impl(manager: TaskManager, task_id: int) -> Dict[str, Any]:
+def get_task_impl(manager: TaskManager, task_id: int, *, include_report: bool = False) -> Dict[str, Any]:
     """Wyłącznie MCP: dołącza wynik RAM, nie modyfikując Task ani jego payloadu.
 
     Panel używa manager.get bezpośrednio. List/wait/cancel nie wywołują tego
@@ -200,6 +200,8 @@ def get_task_impl(manager: TaskManager, task_id: int) -> Dict[str, Any]:
         id_error = _check_task_id(task_id)
         if id_error:
             return _error(id_error)
+        if type(include_report) is not bool:
+            return _error("include_report musi być bool.")
         task = manager.get(task_id)
         if task is None:
             return _error(f"Nie znaleziono zadania {task_id}.")
@@ -212,6 +214,8 @@ def get_task_impl(manager: TaskManager, task_id: int) -> Dict[str, Any]:
         if task.kind == "external_mcp":
             # Osobny kanał (M3): ten sam stan i TTL, ale bez wpływu na kontrakt secret_result.
             data["external_result"] = manager.get_external_result(task_id)
+        if task.kind == "worker_start":
+            data["worker_result"] = manager.get_worker_result(task, include_report=include_report)
         return {"success": True, "data": data}
     except Exception:
         # Błąd może powstać również po pobraniu wyniku RAM. Nigdy nie
