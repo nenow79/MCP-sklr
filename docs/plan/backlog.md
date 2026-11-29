@@ -16,7 +16,8 @@ Kontrakt: [worker-delegation-proposal](../specs/worker-delegation-proposal.md); 
 
 - [ ] **DEL-5 — pozostały odbiór wdrożeniowy:** wykonać próbę aktualizacji i powrotu do poprzedniej wersji na spójnej kopii SQLite WAL poza repozytorium. Jeden lokalny smoke Flash opisano w CURRENT; nie zastępuje tej próby. Push dopiero na polecenie.
 - [ ] **DEL-8 — odbiór statusu zapisu na Windows:** powtórzyć scenariusz Flash z #4773 lub #4810 z aktualnym sklr. Po ręcznych zgodach na start i zapis potwierdzić status `done` zapisu i zweryfikować raport aico. Sprawdzić też odrzucenie zapisu. Implementacja i zakres testów offline są w CURRENT. Historyczne delegacje zachowują swój status.
-- [ ] **Research i odbiór raportu (osobna paczka po DEL-8):** uzgodnić odczyt i wyszukiwanie w zatwierdzonym roocie oraz dostęp głównego agenta do ograniczonego raportu po wiarygodnie powiązanym ID uruchomienia. Handoff dla Codexa: `aico:docs/procedures/delegate-codex-handoff.md`. Najpierw testy offline na Linux; wdrożenie i potwierdzenie na Windows osobno.
+- [ ] **Research — odbiór Windows:** po osobnym uzgodnieniu sprawdzić zakres `docs/plan`, ręczny Allow na start, odczyt i wyszukiwanie, odmowę dla junctionów i raport aico ze źródłami. Handoff: `aico:docs/procedures/delegate-research-codex-handoff.md`.
+- [ ] **Odbiór raportu — osobna paczka:** uzgodnić wiarygodne powiązanie ID uruchomienia z artefaktem aico oraz ograniczone API pobierania raportu dla głównego agenta.
 - [ ] **Anulowanie delegacji — odbiór Windows:** sprawdzić zatrzymanie zweryfikowanego procesu, odmowę dla niezgodnej tożsamości i zachowanie oczekujących zgód. Smoke Flash potwierdził widoczność przycisku, nie zatrzymanie procesu.
 - [ ] **DEL-6 — drobne:** parser raportu workera uznaje `STATUS: done` poprzedzony akapitem za `unreported`; `test-runner` bez obsługi pojedynczego pliku pytest; test startu Px od zera bez pustego okna.
 

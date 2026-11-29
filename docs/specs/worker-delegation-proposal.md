@@ -9,7 +9,7 @@ tags: [sklr, delegation, approvals, sqlite]
 
 ## Stan implementacji
 
-Wdrożone lokalnie w commicie `065f3fd`, bez integracji z działającym sklr: `task_origins` i atomowy zapis w `TaskStore`, `WorkerRegistry`, adapter startowy. Pozostałe etapy 2–4 wymagają jeszcze integracji z kolejką, launcherem, endpointem i panelem. Szczegóły w CURRENT i backlogu (DEL-1…DEL-6).
+Kod integruje `task_origins`, kolejkę, przypięty launcher, endpoint i panel. Zakres sprawdzonych prób, w tym osobny odbiór `research` na Windows, opisują [CURRENT](../plan/CURRENT.md) i [backlog](../plan/backlog.md).
 
 ## Cel i zakres
 
@@ -24,7 +24,7 @@ Uzupełnia [kontrakt plików i zatwierdzeń](files-and-approvals.md). Nie zmieni
 
 ### Transport v1 — propozycja do odbioru
 
-- Oznaczony start `start_worker(root, brief, model="flash")` dopuszcza dokładnie `flash` i `pro`. Błędny wybór nie tworzy zadania. Jedno mapowanie serwerowe wyznacza argument modelu dla przypiętego launchera i etykietę `DeepSeek Flash` lub `DeepSeek Pro`; brief i dane od workera nie mają na nią wpływu. Panel pokazuje etykietę nadawcy w oczekującym zgłoszeniu zapisu i jego szczegółach, bez zmiany wpisów historycznych. Nie dotyczy zwykłego wywołania `delegate`.
+- Oznaczony start `start_worker(root, brief, model="flash", *, mode="write", subpath=None)` dopuszcza dokładnie `flash` i `pro`. Błędny wybór nie tworzy zadania. Jedno mapowanie serwerowe wyznacza argument modelu dla przypiętego launchera i etykietę `DeepSeek Flash` lub `DeepSeek Pro`; brief i dane od workera nie mają na nią wpływu. Panel pokazuje etykietę nadawcy w oczekującym zgłoszeniu zapisu i jego szczegółach, bez zmiany wpisów historycznych. Nie dotyczy zwykłego wywołania `delegate`.
 
 - Wyłącznie jawnie włączony przez użytkownika adapter do przypiętej wersji launchera. Sama nazwa `delegate`, argumenty modelu, deklaracja skilla ani jego wcześniejsze zaufanie nie wystarczają. Tryb oznaczony wymaga osobnego ręcznego Allow dla startu. Bez zatwierdzonego uruchomienia nie powstaje karta ani poświadczenie. Niezgodna wersja wskazanego launchera blokuje start w tym trybie.
 - Po sprawdzeniu decyzji i aktualnej sesji sklr nadaje własny identyfikator zlecenia oraz losowe poświadczenie. Identyfikator sklr nie zastępuje lokalnego `job_id` aico; transport nie przyjmuje dowolnego identyfikatora klienta jako źródła etykiety. Poświadczenie trafia do prywatnego środowiska zatwierdzonego launchera, a launcher przekazuje je wyłącznie procesowi workera, nie Px. Worker usuwa je ze środowiska po odczycie i podaje tylko w nagłówku klienta do przypiętego lokalnego endpointu workera, bez proxy i przekierowań. Bez sekretu w briefie, argumentach procesu, URL, narzędziach modelu, logach, stdout, podglądzie zgody ani SQLite. Ten mechanizm nie izoluje od złośliwego kodu działającego z tymi samymi uprawnieniami systemowymi; chroni przed przypisywaniem etykiet przez treść modelu i pomyleniem zleceń.
@@ -33,6 +33,12 @@ Uzupełnia [kontrakt plików i zatwierdzeń](files-and-approvals.md). Nie zmieni
 - Przy przyjęciu prośby `TaskManager` używa pochodzenia wyłącznie z uwierzytelnionego kontekstu serwera. Weryfikacja przynależności i aktualności przy zgłoszeniu oraz zapis zadania z pochodzeniem muszą mieć jednoznaczną kolejność względem cofnięcia powiązania; nie wystarczy sprawdzenie nagłówka na początku żądania. Etykieta nie zmienia zasad decyzji w panelu.
 - `get_task(task_id)` na `/worker/mcp` odczytuje wyłącznie status zapisu `file_write` z pochodzeniem zgodnym z identyfikatorem uwierzytelnionego workera. Zadanie startowe i zapis muszą należeć do aktualnej aktywnej sesji, a root zapisu musi odpowiadać poświadczeniu. Odpowiedź zawiera tylko `success: true` oraz `data.task_id` i `data.status`. `done` potwierdza wykonanie zapisu. Status `queued` oznacza, że zapis nadal oczekuje na wykonanie.
 - Brak zadania, obce pochodzenie, inny root lub brak aktualnego powiązania zapisu z sesją dają tę samą odmowę bez danych zadania. Brak aktywnej sesji albo nieważne poświadczenie na wejściu odrzuca całe żądanie. Odczyt sprawdza ważność poświadczenia ponownie przed ujawnieniem statusu.
+
+### Tryb research
+
+- `mode="write"` wymaga jawnego roota `rw`. `mode="research"` wymaga jawnego roota aktywnej sesji i istniejącego względnego `subpath`, np. `docs/plan`. Panel pokazuje tryb i zatwierdzany katalog. Serwer przypina tożsamość katalogu do ręcznie zatwierdzonego startu i poświadczenia w RAM oraz sprawdza ją ponownie przed uruchomieniem i zwróceniem treści.
+- `/worker/mcp` dla poświadczenia research udostępnia `read_file(filepath, start_line=None, end_line=None)` z włącznie liczonym zakresem linii od 1 i `search_code(query, subpath="", context_lines=0)` z dosłownym dopasowaniem bez rozróżniania wielkości liter. Argumenty i zwracane ścieżki są względne wobec zatwierdzonego katalogu. Ścieżki bezwzględne, `..`, symlinki, junctiony i wykluczone katalogi są odrzucane. Bezpośrednie wywołania narzędzi zapisu, statusu lub innych narzędzi nie mają dostępu do tego katalogu. Sesja, termin poświadczenia i zakres muszą być aktualne także przy udostępnianiu wyniku.
+- Maskowanie działa przed wyborem linii i dopasowaniem. Serwer stosuje limity znaków i plików, a wyszukiwanie także limit trafień i kooperacyjny limit czasu. Wynik podaje `truncated` oraz w wyszukiwaniu `partial`, przyczynę skrócenia i informacje o pominiętych plikach. Odpowiedź workera wskazuje `ścieżka:linia` i braki. Aico zapisuje ją jako `report.md` w istniejącym katalogu zlecenia. Powiązanie uruchomienia z artefaktem i API raportu to osobna paczka.
 
 ## Historia i zgodność SQLite
 

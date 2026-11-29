@@ -120,6 +120,36 @@ def _available(base, deadline):
     return ", ".join(sorted(names, key=str.casefold)) or "brak"
 
 
+def match_windows(lines, needle, sensitive, context, limit, deadline):
+    windows = []
+    count = 0
+    for number, line in enumerate(lines, 1):
+        _check_time(deadline)
+        if needle not in (line if sensitive else line.casefold()):
+            continue
+        start, end = max(1, number - context), min(len(lines), number + context)
+        if windows and start <= windows[-1]["end"] + 1:
+            windows[-1]["end"] = max(windows[-1]["end"], end)
+            windows[-1]["matches"].append(number)
+        else:
+            windows.append({"start": start, "end": end, "matches": [number]})
+        count += 1
+        if count >= limit:
+            return windows, True
+    return windows, False
+
+
+def format_window(window, lines, mask, remaining):
+    content = "\n".join(f"{number}: {lines[number - 1]}"
+                        for number in range(window["start"], window["end"] + 1))
+    return {
+        "start_line": window["start"], "end_line": window["end"],
+        "total_lines": len(lines), "match_lines": window["matches"],
+        "content": content[:remaining], "truncated": len(content) > remaining,
+        "masked": mask.masked, "masked_count": mask.count,
+    }
+
+
 def search_code_impl(registry: RootsRegistry, query: Any, subpath: Any = "",
                      case_sensitive: Any = False, context_lines: Any = 0,
                      max_matches: Any = 30, max_total_chars: Any = 24000,
@@ -195,44 +225,21 @@ def search_code_impl(registry: RootsRegistry, query: Any, subpath: Any = "",
                     _check_time(deadline)
                     lines = [line.rstrip("\r\n") for line in physical_lines]
                     files_scanned += 1
-                    windows = []
-                    found = 0
-                    for number, line in enumerate(lines, 1):
-                        _check_time(deadline)
-                        haystack = line if sensitive else line.casefold()
-                        if needle not in haystack:
-                            continue
-                        start, end = max(1, number - context), min(len(lines), number + context)
-                        if windows and start <= windows[-1]["end"] + 1:
-                            windows[-1]["end"] = max(windows[-1]["end"], end)
-                            windows[-1]["matches"].append(number)
-                        else:
-                            windows.append({"start": start, "end": end, "matches": [number]})
-                        found += 1
-                        if count + found >= matches_limit:
-                            reason = "max_matches"
-                            break
+                    windows, hit_limit = match_windows(lines, needle, sensitive, context, matches_limit - count,
+                                                       deadline)
+                    if hit_limit:
+                        reason = "max_matches"
                     for window in windows:
                         _check_time(deadline)
                         remaining = chars_limit - used
                         if remaining <= 0:
                             reason = "max_total_chars"
                             break
-                        content = "\n".join(
-                            f"{number}: {lines[number - 1]}"
-                            for number in range(window["start"], window["end"] + 1))
-                        shortened = len(content) > remaining
-                        content = content[:remaining]
-                        results.append({
-                            "root": selected_root.alias, "file": checked.relative,
-                            "start_line": window["start"], "end_line": window["end"],
-                            "total_lines": len(lines), "match_lines": window["matches"],
-                            "content": content, "truncated": shortened,
-                            "masked": mask.masked, "masked_count": mask.count,
-                        })
-                        used += len(content)
+                        fragment = format_window(window, lines, mask, remaining)
+                        results.append({"root": selected_root.alias, "file": checked.relative, **fragment})
+                        used += len(fragment["content"])
                         count += len(window["matches"])
-                        if shortened:
+                        if fragment["truncated"]:
                             reason = "max_total_chars"
                             break
                     if reason:

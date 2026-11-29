@@ -7,6 +7,7 @@ from starlette.middleware import Middleware
 
 from server.edit_tools import create_file_impl
 from server.worker_endpoint import mount_worker_endpoint
+from server.worker_research_tools import read_research, search_research
 from tasks.manager import TaskStateError
 from tasks.session_controller import SessionBlocked, StaleSessionTask
 
@@ -35,6 +36,11 @@ def attach_worker_mcp(normal_app, *, integration, controller, manager, roots,
     registry = integration.registry
     credential = ContextVar('worker_mcp_credential', default=None)
     worker = FastMCP('sklr-worker')
+    research = FastMCP('sklr-worker-research', instructions=(
+        'Tryb research. Czytaj i wyszukuj względem zatwierdzonego katalogu. '
+        'Podaj w raporcie źródła w formacie ścieżka:linia i wskaż braki, '
+        'w tym niepełne wyniki wyszukiwania. Ukończ pracę odpowiedzią tekstową.'
+    ))
 
     def authenticate(token, root=None):
         state = controller.snapshot()
@@ -56,7 +62,7 @@ def attach_worker_mcp(normal_app, *, integration, controller, manager, roots,
         """Propose a file write in the approved root; requires manual approval."""
         token = credential.get()
         origin = authenticate(token, root)
-        if origin is None:
+        if origin is None or origin.research_scope is not None:
             return {'success': False, 'error': 'Brak dostępu do folderu workera.'}
         submission = _WorkerSubmission(manager, token, origin.start_task_id, root)
         return create_file_impl(roots, submission, transaction, filepath, content,
@@ -67,12 +73,40 @@ def attach_worker_mcp(normal_app, *, integration, controller, manager, roots,
         """Read the status of your own file write. Only done confirms the write."""
         token = credential.get()
         origin = authenticate(token)
-        if origin is not None:
+        if origin is not None and origin.research_scope is None:
             status = manager.get_worker_write_status(token, start_task_id=origin.start_task_id,
                                                      task_id=task_id)
             if status is not None:
                 return {'success': True, 'data': {'task_id': task_id, 'status': status.value}}
         return {'success': False, 'error': 'Zadanie zapisu niedostępne dla workera.'}
+
+    def research_result(operation, *args):
+        token = credential.get()
+        origin = authenticate(token)
+        denied = {'success': False, 'error': 'Odczyt niedostępny w zatwierdzonym zakresie workera.'}
+        if origin is None or origin.research_scope is None:
+            return denied
+        scope = origin.research_scope
+        try:
+            scope.verify(roots)
+            data = operation(scope, *args)
+            scope.verify(roots)
+        except (OSError, ValueError, RuntimeError):
+            return denied
+        if not manager.admit_worker_research_result(token, origin):
+            return denied
+        return {'success': True, 'data': data}
+
+    @research.tool
+    def read_file(filepath: str, start_line: StrictInt | None = None,
+                  end_line: StrictInt | None = None) -> dict:
+        """Read a relative file path and optional inclusive 1-based line range."""
+        return research_result(read_research, filepath, start_line, end_line)
+
+    @research.tool
+    def search_code(query: str, subpath: str = '', context_lines: StrictInt = 0) -> dict:
+        """Find a literal phrase under an optional relative path, with line numbers and context."""
+        return research_result(search_research, query, subpath, context_lines)
 
     def bind_credential(app):
         async def wrapped(scope, receive, send):
@@ -85,4 +119,6 @@ def attach_worker_mcp(normal_app, *, integration, controller, manager, roots,
 
     app = worker.http_app(path='/worker/mcp', stateless_http=True, json_response=True,
                           middleware=[Middleware(bind_credential)])
-    return mount_worker_endpoint(normal_app, app, authenticate=authenticate)
+    research_app = research.http_app(path='/worker/mcp', stateless_http=True, json_response=True,
+                                     middleware=[Middleware(bind_credential)])
+    return mount_worker_endpoint(normal_app, app, authenticate=authenticate, research_app=research_app)

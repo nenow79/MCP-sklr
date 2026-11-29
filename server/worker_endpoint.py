@@ -1,31 +1,34 @@
 """Route worker MCP requests without falling back on authentication failure."""
 
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 
-def mount_worker_endpoint(normal_app, worker_app, *, authenticate):
-    """Run both Starlette lifespans before serving either MCP endpoint.
+def mount_worker_endpoint(normal_app, worker_app, *, authenticate, research_app=None):
+    """Start the normal and worker app lifespans before serving MCP traffic.
 
     Preserve the normal application's ASGI lifespan state. The worker app
     uses app-local state (including its own FastMCP HTTP session manager).
     """
     normal_lifespan = normal_app.router.lifespan_context
-    worker_lifespan = worker_app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(app):
-        async with normal_lifespan(app) as state:
-            async with worker_lifespan(worker_app):
-                yield state
+        async with AsyncExitStack() as stack:
+            state = await stack.enter_async_context(normal_lifespan(app))
+            await stack.enter_async_context(worker_app.router.lifespan_context(worker_app))
+            if research_app is not None:
+                await stack.enter_async_context(research_app.router.lifespan_context(research_app))
+            yield state
 
     normal_app.router.lifespan_context = lifespan
-    return WorkerEndpointRouter(normal_app, worker_app, authenticate=authenticate)
+    return WorkerEndpointRouter(normal_app, worker_app, authenticate=authenticate, research=research_app)
 
 
 class WorkerEndpointRouter:
-    def __init__(self, normal, worker, *, authenticate):
+    def __init__(self, normal, worker, *, authenticate, research=None):
         self._normal = normal
         self._worker = worker
+        self._research = research
         self._authenticate = authenticate
 
     async def __call__(self, scope, receive, send):
@@ -40,9 +43,11 @@ class WorkerEndpointRouter:
             raise ValueError('Unsupported worker endpoint scope')
 
         token = self._bearer_token(scope.get('headers', ()))
-        if token is not None and self._authenticate(token):
+        origin = self._authenticate(token) if token is not None else None
+        worker = self._research if getattr(origin, 'research_scope', None) is not None else self._worker
+        if origin and worker is not None:
             worker_scope = {**scope, 'sklr.worker_token': token}
-            await self._worker(worker_scope, receive, send)
+            await worker(worker_scope, receive, send)
             return
 
         await send({

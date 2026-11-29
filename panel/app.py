@@ -303,7 +303,14 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
             return _err("Parametr limit musi być liczbą całkowitą.", 400)
         limit = max(1, min(limit, MAX_LIMIT))
         tasks = await run_in_threadpool(manager.list, status, limit)
-        data = {"count": len(tasks), "tasks": [t.to_summary() for t in tasks]}
+        summaries = []
+        for task in tasks:
+            summary = task.to_summary()
+            if (task.kind == "worker_start" and task.status == TaskStatus.AWAITING_APPROVAL
+                    and task.payload.get("mode") == "research"):
+                summary["research_scope"] = task.payload.get("workdir")
+            summaries.append(summary)
+        data = {"count": len(tasks), "tasks": summaries}
         if delegation_jobs_dir is not None:
             pending = {t.id for t in tasks if t.status == TaskStatus.AWAITING_APPROVAL}
             data["delegations"] = await run_in_threadpool(read_delegations, delegation_jobs_dir, pending)

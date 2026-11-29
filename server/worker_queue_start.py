@@ -33,11 +33,15 @@ class WorkerQueueStart:
             verified_launcher=self.pinned_sha256 if source is not None else None,
         ) is not None:
             return None
-        request = getattr(ctx, 'worker_request', None)
-        variant = request[0].variant if request is not None else worker_variant(DEFAULT_MODEL)
+        binding = getattr(ctx, 'worker_request', None)
+        request = binding[0] if binding is not None else None
+        variant = request.variant if request is not None else worker_variant(DEFAULT_MODEL)
+        options = {}
+        if request is not None and request.research_scope is not None:
+            options['research_scope'] = request.research_scope
         return self.registry.issue(start_task_id=task.id, worker_label=variant.label,
                                    scope=scope, ttl_seconds=self.ttl_seconds,
-                                   root_alias=request[0].root_alias if request is not None else None)
+                                   root_alias=request.root_alias if request is not None else None, **options)
 
     def dispatch(self, source, issued, **launch_fields):
         """Zleca start bez czekania, bez ponownego odczytu ścieżki ani publikacji wyniku."""

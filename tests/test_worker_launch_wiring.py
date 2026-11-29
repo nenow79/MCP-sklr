@@ -2,6 +2,7 @@ import ast
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import Mock
 
 import pytest
@@ -50,7 +51,7 @@ def marked_worker(tmp_path, monkeypatch):
         fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                   and node.name == 'start_worker')
         fn.decorator_list = []
-        namespace = dict(Dict=dict, Any=object, WORKER_START=adapter,
+        namespace = dict(Dict=dict, Any=object, Optional=Optional, WORKER_START=adapter,
                          WORK_SESSION=SimpleNamespace(controller=controller), ROOTS=roots,
                          TASK_MANAGER=manager, QueueFullError=QueueFullError, TaskStateError=TaskStateError)
         exec(compile(ast.Module(body=[fn], type_ignores=[]), str(main), 'exec'), namespace)
@@ -113,6 +114,28 @@ def test_invalid_worker_model_does_not_create_task(marked_worker, model):
     assert 'model' in result['error'].lower()
     assert env.store.list() == []
     env.launch.assert_not_called()
+
+
+def test_research_start_passes_the_approved_directory_to_the_pinned_launcher(marked_worker, tmp_path):
+    env = marked_worker
+    approved = tmp_path / 'docs' / 'plan'
+    approved.mkdir(parents=True)
+    result = env.start('project', 'Przeczytaj backlog.', mode='research', subpath='docs/plan')
+    assert result['success'], result
+    start = env.store.get(result['data']['task_id'])
+    assert start.status == TaskStatus.AWAITING_APPROVAL
+    assert start.payload['mode'] == 'research' and start.payload['workdir'] == str(approved)
+    env.launch.assert_not_called()
+    env.manager.resolve_approval(start.id, 'allow')
+    env.manager._run(start.id)
+    env.launch.assert_called_once()
+    launch = env.launch.call_args.kwargs
+    assert launch['source'] == env.source and f'--workdir={approved}' in launch['args']
+    token = launch['extra_env']['SKLR_WORKER_TOKEN']
+    with pytest.raises(TaskStateError):
+        env.manager.submit_worker_task(token, start_task_id=start.id,
+                                       fields={'kind': 'file_write'}, executor=Mock())
+    assert [task.id for task in env.store.list()] == [start.id]
 
 
 @pytest.mark.parametrize('host,port', [('0.0.0.0', 8101), ('::', 8101), ('127.0.0.1', 0),

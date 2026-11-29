@@ -317,13 +317,16 @@ def run_skill_script(
 
 
 @register_confidential_tool
-def start_worker(root: str, brief: str, model: str = 'flash') -> Dict[str, Any]:
-    """Zgłasza start DeepSeek Flash (domyślnie) lub Pro w jawnym folderze rw bieżącej sesji.
+def start_worker(root: str, brief: str, model: str = 'flash', *, mode: str = 'write',
+                 subpath: Optional[str] = None) -> Dict[str, Any]:
+    """Zgłasza start DeepSeek Flash (domyślnie) lub Pro w jawnym roocie bieżącej sesji.
 
     Dozwolone wartości model: flash, pro.
 
     Zwraca task_id od razu. Start wymaga osobnego ręcznego Allow, bez Ufaj.
-    Późniejsze zgłoszenie pliku workera także wymaga ręcznego Allow.
+    Domyślny tryb write wymaga roota rw. Zgłoszony zapis wymaga osobnego Allow.
+    Research wymaga istniejącego względnego podkatalogu (subpath) i udostępnia
+    workerowi tylko odczyt i wyszukiwanie w tym podkatalogu.
     W briefie nie umieszczaj sekretów ani poufnych wyników.
     """
     from roots import RootError
@@ -338,7 +341,8 @@ def start_worker(root: str, brief: str, model: str = 'flash') -> Dict[str, Any]:
     if not 1 <= len(brief) <= 4000:
         return {'success': False, 'error': 'Brief musi mieć od 1 do 4000 znaków.'}
     try:
-        request = prepare_worker_start_request(ROOTS, root_alias=root, brief=brief, model=model)
+        request = prepare_worker_start_request(ROOTS, root_alias=root, brief=brief, model=model,
+                                               mode=mode, subpath=subpath)
         task = TASK_MANAGER.submit_worker_start(request, roots=ROOTS)
     except InvalidWorkerModel as exc:
         return {'success': False, 'error': str(exc)}

@@ -138,11 +138,13 @@ class TaskManager:
             if self._worker_queue_start is None or not self._worker_queue_start.enabled:
                 raise TaskStateError('Delegacja jest wyłączona.')
             request.resolve_workdir(roots)
+            payload = {'brief': request.brief, 'workdir': str(request.workdir),
+                       'root': request.root_alias, 'model_label': request.variant.label}
+            if request.research_scope is not None:
+                payload['mode'] = 'research'
             task = self.submit(
                 {'kind': 'worker_start', 'title': 'Start workera', 'sensitive': True,
-                 'offer_trust': False, 'payload': {'brief': request.brief,
-                 'workdir': str(request.workdir), 'root': request.root_alias,
-                 'model_label': request.variant.label}},
+                 'offer_trust': False, 'payload': payload},
                 lambda _: None, needs_approval=True,
             )
             self._ctx[task.id].worker_request = (request, roots)
@@ -237,7 +239,7 @@ class TaskManager:
                         token, start_task_id = _worker_auth
 
                         def save(origin):
-                            if origin.start_task_id != start_task_id:
+                            if origin.start_task_id != start_task_id or origin.research_scope is not None:
                                 return None
                             return self._store.create(
                                 **fields, status=status,
@@ -304,12 +306,27 @@ class TaskManager:
                     origin = integration.registry.authenticate_root(
                         token, scope=scope, root_alias=task.payload.get('root'),
                     )
-                    if (origin is not None and origin.start_task_id == start_task_id
+                    if (origin is not None and origin.research_scope is None and origin.start_task_id == start_task_id
                             and origin.job_id == task.origin.get('job_id')):
                         return task.status
             except SessionBlocked:
                 return None
         return None
+
+    def admit_worker_research_result(self, token, origin) -> bool:
+        """Order publication against session pause, shutdown and credential revocation."""
+        integration = self._worker_queue_start
+        if (integration is None or not integration.enabled or self._sessions is None
+                or origin.research_scope is None):
+            return False
+        with self._cond:
+            if self._stopped:
+                return False
+            try:
+                with self._sessions.worker_start_admission(origin.start_task_id) as scope:
+                    return integration.registry.authenticate(token, scope=scope) == origin
+            except SessionBlocked:
+                return False
 
     def external_approval_granted(self, cancel_event: threading.Event) -> bool:
         """Internal adapter query: exact executor event and persisted user consent.

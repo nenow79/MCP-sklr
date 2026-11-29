@@ -59,6 +59,10 @@ def _decode(path: Path) -> str:
         raw = stream.read(READ_LIMIT_BYTES + 1)
     if len(raw) > READ_LIMIT_BYTES:
         raise ValueError("Plik przekracza limit odczytu 5 MB.")
+    return decode_text(raw)
+
+
+def decode_text(raw: bytes) -> str:
     # NUL oraz nietekstowe znaki sterujące: również UTF-16 odrzucamy jako nieobsługiwany.
     if any(byte < 32 and byte not in (9, 10, 12, 13) for byte in raw):
         raise ValueError("Plik binarny lub nieobsługiwane kodowanie.")
@@ -102,16 +106,31 @@ def _mask_lines(filename: str, text: str):
 
 def _read(registry: RootsRegistry, filepath: Any, start_line: Any, end_line: Any,
           max_chars: Any, root: Any, line_numbers: Any, budget: Any = None) -> Dict[str, Any]:
+    args = _read_range_args(start_line, end_line, max_chars, line_numbers)
+    resolved = resolve_path(registry, filepath, root)
+    text = _decode(resolved.path)
+    data = _read_text_range(text, resolved.path.name, *args, budget=budget)
+    return {"success": True, "data": {"root": resolved.root.alias, "filepath": resolved.relative, **data}}
+
+
+def _read_range_args(start_line, end_line, max_chars, line_numbers):
     limit = _integer(max_chars, "max_chars", 1000, 80000)
     numbered = _boolean(line_numbers, "line_numbers")
     start = _line(start_line, "start_line") or 1
     end = _line(end_line, "end_line")
     if end is not None and end < start:
         raise ValueError("end_line nie może być mniejsze niż start_line.")
-    resolved = resolve_path(registry, filepath, root)
-    text = _decode(resolved.path)
+    return start, end, limit, numbered
+
+
+def read_text_range(text, filename, start_line, end_line, max_chars, *, line_numbers=False, budget=None):
+    return _read_text_range(text, filename, *_read_range_args(start_line, end_line, max_chars, line_numbers),
+                            budget=budget)
+
+
+def _read_text_range(text, filename, start, end, limit, numbered, *, budget):
     total_lines = len(text.splitlines(keepends=True))
-    mask, lines = _mask_lines(resolved.path.name, text)
+    mask, lines = _mask_lines(filename, text)
     selected = lines[start - 1:end]
     if numbered:
         content = "".join(f"{number}: {line}" for number, line in enumerate(selected, start))
@@ -121,12 +140,12 @@ def _read(registry: RootsRegistry, filepath: Any, start_line: Any, end_line: Any
         limit = min(limit, budget)
     truncated = len(content) > limit
     content = content[:limit]
-    return {"success": True, "data": {
-        "root": resolved.root.alias, "filepath": resolved.relative, "content": content,
+    return {
+        "content": content,
         "start_line": start, "end_line": min(end if end is not None else total_lines, total_lines),
         "total_lines": total_lines, "eol": _eol(text), "truncated": truncated,
         "masked": mask.masked, "masked_count": mask.count,
-    }}
+    }
 
 
 def read_file_impl(registry: RootsRegistry, filepath: Any, start_line: Any = None,

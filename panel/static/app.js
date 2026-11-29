@@ -169,6 +169,9 @@
     var metaText = visibleText(isSkill
       ? task.script + (task.args && task.args.length ? " " + task.args.join(" ") : "")
       : task.kind);
+    if (task.research_scope) {
+      metaText = "Research · tylko odczyt · " + visibleText(task.research_scope);
+    }
     var card = el("div", { className: cls }, [
       el("div", { className: "task-head" }, [
         el("span", { className: "task-title" }, kindBadges(task).concat([document.createTextNode(titleText)])),
@@ -509,6 +512,7 @@
       var workerRows = el("dl");
       row(workerRows, "Alias roota", visibleText(workerPayload.root));
       row(workerRows, "Katalog roboczy", visibleText(workerPayload.workdir));
+      if (workerPayload.mode === "research") { row(workerRows, "Tryb", "Research · tylko odczyt"); }
       if (workerPayload.model_label) { row(workerRows, "Model", visibleText(workerPayload.model_label)); }
       flushRows(workerRows);
       box.appendChild(workerRows);

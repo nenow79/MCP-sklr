@@ -9,6 +9,7 @@ from panel.app import create_panel_app
 from panel.auth import COOKIE_NAME, PanelAuth
 from tasks.approval import ApprovalService
 from tasks.manager import TaskManager
+from tasks.models import TaskStatus
 from tasks.store import TaskStore
 
 ORIGIN = "http://127.0.0.1:8102"
@@ -209,6 +210,17 @@ def test_list_tasks_summary_without_output(env):
     item = data["tasks"][0]
     assert item["id"] == t.id and item["status"] == "awaiting_approval"
     assert "stdout" not in item and "stderr" not in item
+
+
+def test_pending_research_summary_shows_scope_without_brief(env):
+    task = env.store.create(kind="worker_start", status=TaskStatus.AWAITING_APPROVAL,
+                            payload={"mode": "research", "workdir": "project/docs/plan",
+                                     "brief": "private fixture brief"})
+    response = env.client.get("/api/tasks", headers=env.read_headers)
+    assert response.status_code == 200
+    item, = response.json()["data"]["tasks"]
+    assert item["id"] == task.id and item["research_scope"] == "project/docs/plan"
+    assert "private fixture brief" not in response.text
 
 
 def test_list_tasks_status_filter(env):

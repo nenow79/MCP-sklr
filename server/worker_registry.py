@@ -8,12 +8,15 @@ from time import monotonic
 from typing import Callable, Dict, Optional
 from uuid import uuid4
 
+from server.worker_research_scope import ResearchScope
+
 
 @dataclass(frozen=True)
 class WorkerOrigin:
     job_id: str
     start_task_id: int
     worker_label: str
+    research_scope: ResearchScope | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,8 @@ class WorkerRegistry:
         self._entries: Dict[bytes, _Entry] = {}
 
     def issue(self, *, start_task_id: int, worker_label: str, scope: str,
-              ttl_seconds: float, root_alias: Optional[str] = None) -> IssuedWorker:
+              ttl_seconds: float, root_alias: Optional[str] = None,
+              research_scope: ResearchScope | None = None) -> IssuedWorker:
         """Wywołanie wewnętrzne, po dopuszczeniu zatwierdzonego startu."""
         if type(start_task_id) is not int or start_task_id <= 0:
             raise ValueError("Nieprawidłowe ID zadania startowego.")
@@ -52,6 +56,9 @@ class WorkerRegistry:
 
         if root_alias is not None and (type(root_alias) is not str or not root_alias.strip()):
             raise ValueError('Nieprawidłowy alias roota.')
+        if research_scope is not None and (not isinstance(research_scope, ResearchScope)
+                                           or research_scope.root_alias != root_alias):
+            raise ValueError('Nieprawidłowy zakres research.')
 
         with self._lock:
             now = self._clock()
@@ -61,7 +68,7 @@ class WorkerRegistry:
             self._entries = {key: entry for key, entry in self._entries.items()
                              if now < entry.expires_at}
             token = secrets.token_urlsafe(32)
-            origin = WorkerOrigin(uuid4().hex, start_task_id, worker_label)
+            origin = WorkerOrigin(uuid4().hex, start_task_id, worker_label, research_scope)
             self._entries[sha256(token.encode("ascii")).digest()] = _Entry(
                 origin, scope, expires_at, root_alias)
             return IssuedWorker(origin.job_id, token)
