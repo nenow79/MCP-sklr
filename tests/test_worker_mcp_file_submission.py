@@ -24,8 +24,9 @@ from tasks.store import TaskStore
 @pytest.mark.parametrize('scenario', [
     'valid', 'invalid_token', 'other_root', 'disabled',
     'done', 'failed', 'rejected', 'revoked', 'expired', 'paused', 'isolation',
+    'auto-create', 'auto-sensitive', 'auto-overwrite', 'auto-conflict', 'start-opt-in-only',
 ])
-async def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatch, scenario, anyio_backend):
+async def test_worker_create_file_approval(tmp_path, monkeypatch, scenario, anyio_backend):
     from server.worker_mcp import attach_worker_mcp
 
     project, other, central = (tmp_path / name for name in ('project', 'other', 'central'))
@@ -50,6 +51,10 @@ async def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatc
         manager = TaskManager(store, ApprovalService(), session_controller=controller,
                               worker_queue_start=integration)
         monkeypatch.setattr(manager, '_ensure_workers', lambda: None)
+        if scenario.startswith('auto-') or scenario in {'invalid_token', 'other_root'}:
+            manager.set_auto_approve_edits(True)
+        if scenario == 'start-opt-in-only':
+            manager.set_auto_approve_worker_starts(True)
         start = manager.submit({'kind': 'worker_start', 'sensitive': True}, Mock(),
                                needs_approval=True)
         with controller.worker_start_admission(start.id) as scope:
@@ -73,9 +78,13 @@ async def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatc
         root = 'other' if scenario == 'other_root' else 'project'
         headers = {'Authorization': f'Bearer {token}',
                    'Accept': 'application/json, text/event-stream'}
+        target = project / ('.env' if scenario == 'auto-sensitive' else 'clock.html')
+        if scenario == 'auto-overwrite':
+            target.write_text('existing', encoding='utf-8')
         rpc = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                'params': {'name': 'create_file', 'arguments': {
-                   'root': root, 'filepath': 'clock.html', 'content': '<p>Clock</p>'}}}
+                   'root': root, 'filepath': target.name, 'content': '<p>Clock</p>',
+                   'overwrite': scenario == 'auto-overwrite'}}}
         async with (
             normal_app.router.lifespan_context(normal_app),
             AsyncClient(transport=ASGITransport(app=app), base_url='http://127.0.0.1') as client,
@@ -85,7 +94,31 @@ async def test_worker_create_file_waits_for_manual_approval(tmp_path, monkeypatc
                 'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'ping'}})
             assert normal_response.status_code == 200
             assert normal_response.json()['result']['content'][0]['text'] == 'normal MCP'
-            target = project / 'clock.html'
+            if scenario in {'auto-create', 'auto-sensitive', 'auto-overwrite', 'auto-conflict', 'start-opt-in-only'}:
+                data = response.json()['result']['structuredContent']['data']
+                task = manager.get(data['task_id'])
+                assert task.origin['job_id'] == issued.job_id
+                assert task.offer_trust is False
+                if scenario in {'auto-create', 'auto-conflict'}:
+                    assert data['status'] == 'queued'
+                    assert 'get_task' in data['hint'] and 'wait_task' not in data['hint']
+                    assert task.decision == 'auto_allow'
+                    assert task.decided_at
+                    assert not target.exists()
+                    if scenario == 'auto-conflict':
+                        target.write_text('existing', encoding='utf-8')
+                    manager._run(task.id)
+                    expected = TaskStatus.FAILED if scenario == 'auto-conflict' else TaskStatus.DONE
+                    assert manager.get(task.id).status == expected
+                    assert target.read_text(encoding='utf-8') == (
+                        'existing' if scenario == 'auto-conflict' else '<p>Clock</p>')
+                else:
+                    assert task.status == TaskStatus.AWAITING_APPROVAL
+                    if scenario == 'auto-overwrite':
+                        assert target.read_text(encoding='utf-8') == 'existing'
+                    else:
+                        assert not target.exists()
+                return
             if scenario in {'done', 'failed', 'rejected', 'revoked', 'expired', 'paused', 'isolation'}:
                 task_id = response.json()['result']['structuredContent']['data']['task_id']
 

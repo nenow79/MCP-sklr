@@ -44,6 +44,9 @@ def _write_status_hint(task) -> str:
     if task.status == TaskStatus.AWAITING_APPROVAL:
         return WAIT_HINT
     if task.status in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+        if (getattr(task, "origin", None) or {}).get("kind") == "worker":
+            return ("Zadanie przyjęte do wykonania. Sprawdzaj ten sam task_id przez get_task. "
+                    "Status done potwierdza zapis. Nie ponawiaj zapisu.")
         return ("Zadanie przyjęte do wykonania; nie wymaga teraz osobnej decyzji użytkownika. "
                 "Śledź ten sam task_id przez wait_task(seconds=8) lub get_task. "
                 "Jeśli nadal queued/running, możesz ponownie czekać w granicach czasu pracy; "

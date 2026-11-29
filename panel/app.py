@@ -302,8 +302,9 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
         except ValueError:
             return _err("Parametr limit musi być liczbą całkowitą.", 400)
         limit = max(1, min(limit, MAX_LIMIT))
-        tasks, auto_approve_edits = await run_in_threadpool(
-            lambda: (manager.list(status, limit), manager.auto_approve_edits))
+        tasks, auto_approve_edits, auto_approve_worker_starts = await run_in_threadpool(
+            lambda: (manager.list(status, limit), manager.auto_approve_edits,
+                     manager.auto_approve_worker_starts))
         summaries = []
         for task in tasks:
             summary = task.to_summary()
@@ -312,18 +313,26 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
                 summary["research_scope"] = task.payload.get("workdir")
             summaries.append(summary)
         data = {"count": len(tasks), "tasks": summaries,
-                "auto_approve_edits": auto_approve_edits}
+                "auto_approve_edits": auto_approve_edits,
+                "auto_approve_worker_starts": auto_approve_worker_starts}
         if delegation_jobs_dir is not None:
             pending = {t.id for t in tasks if t.status == TaskStatus.AWAITING_APPROVAL}
             data["delegations"] = await run_in_threadpool(read_delegations, delegation_jobs_dir, pending)
         return _ok(data)
 
-    async def set_auto_approve_edits(request: Request) -> JSONResponse:
+    async def set_auto_approve(request, setting, setter):
         body = await _json_body(request)
         if body is None or set(body) != {"enabled"} or type(body["enabled"]) is not bool:
             return _err("Pole 'enabled' musi być true lub false.", 400)
-        enabled = await run_in_threadpool(manager.set_auto_approve_edits, body["enabled"])
-        return _ok({"auto_approve_edits": enabled})
+        enabled = await run_in_threadpool(setter, body["enabled"])
+        return _ok({setting: enabled})
+
+    async def set_auto_approve_edits(request: Request) -> JSONResponse:
+        return await set_auto_approve(request, "auto_approve_edits", manager.set_auto_approve_edits)
+
+    async def set_auto_approve_worker_starts(request: Request) -> JSONResponse:
+        return await set_auto_approve(
+            request, "auto_approve_worker_starts", manager.set_auto_approve_worker_starts)
 
     async def stop_delegation(request: Request) -> JSONResponse:
         if delegation_jobs_dir is None:
@@ -601,6 +610,7 @@ def create_panel_app(manager: TaskManager, approval: ApprovalService, auth: Pane
         Route(SESSION_PATH, create_session, methods=["POST"]),
         Route("/api/tasks", list_tasks, methods=["GET"]),
         Route("/api/tasks/auto-approve-edits", set_auto_approve_edits, methods=["POST"]),
+        Route("/api/tasks/auto-approve-worker-starts", set_auto_approve_worker_starts, methods=["POST"]),
         Route("/api/tasks/{task_id}", get_task, methods=["GET"]),
         Route("/api/tasks/{task_id}/decision", decide, methods=["POST"]),
         Route("/api/tasks/{task_id}/cancel", cancel, methods=["POST"]),

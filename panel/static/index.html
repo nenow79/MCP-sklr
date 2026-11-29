@@ -34,9 +34,14 @@
       <h2>Czeka na decyzję</h2>
       <label class="filter">
         <input id="auto-approve-edits" type="checkbox" disabled>
-        Automatycznie akceptuj edycje i tworzenie plików oraz katalogów
+        Automatycznie akceptuj edycje i tworzenie plików oraz katalogów (w tym nowe pliki workerów)
       </label>
       <div id="auto-approve-edits-error" class="filter" role="status"></div>
+      <label class="filter">
+        <input id="auto-approve-worker-starts" type="checkbox" disabled>
+        Automatycznie akceptuj uruchamianie workerów
+      </label>
+      <div id="auto-approve-worker-starts-error" class="filter" role="status"></div>
       <div id="pending-list" class="task-list"></div>
 
       <div class="section-head">

@@ -93,11 +93,12 @@ const details = (id, extra = {}, payload = {}) => ({
 
 const diffPre = (box) => findAll(box, (n) => n.className === 'diff')[0];
 
-test('checkbox potwierdza zapis i pomija opóźniony stan pollingu', async () => {
+test('checkboxy niezależnie potwierdzają zapis i pomijają opóźniony stan pollingu', async () => {
   let finishPoll;
   let finishSave;
   let holdPoll = false;
   let enabled = true;
+  let workerStarts = false;
   const h = harness(() => [], null, (url, options) => {
     if (url === '/api/tasks/auto-approve-edits') {
       assert.equal(options.method, 'POST');
@@ -109,13 +110,21 @@ test('checkbox potwierdza zapis i pomija opóźniony stan pollingu', async () =>
         };
       });
     }
-    const data = { tasks: [], auto_approve_edits: enabled };
+    if (url === '/api/tasks/auto-approve-worker-starts') {
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { enabled: true });
+      workerStarts = true;
+      return { auto_approve_worker_starts: workerStarts };
+    }
+    const data = { tasks: [], auto_approve_edits: enabled, auto_approve_worker_starts: workerStarts };
     if (holdPoll) return new Promise(resolve => { finishPoll = () => resolve(data); });
     return data;
   });
   await h.flush();
   const checkbox = h.nodes.get('auto-approve-edits');
+  const workerCheckbox = h.nodes.get('auto-approve-worker-starts');
   assert.equal(checkbox.checked, true);
+  assert.equal(workerCheckbox.checked, false);
   holdPoll = true;
   await h.poll();
 
@@ -123,6 +132,11 @@ test('checkbox potwierdza zapis i pomija opóźniony stan pollingu', async () =>
   checkbox.listeners.change({ currentTarget: checkbox });
   assert.equal(checkbox.disabled, true);
   assert.equal(checkbox.checked, true);
+  workerCheckbox.checked = true;
+  workerCheckbox.listeners.change({ currentTarget: workerCheckbox });
+  await h.flush();
+  assert.equal(workerCheckbox.checked, true);
+  assert.equal(checkbox.disabled, true);
   finishSave();
   await h.flush();
   assert.equal(checkbox.disabled, false);
@@ -130,6 +144,7 @@ test('checkbox potwierdza zapis i pomija opóźniony stan pollingu', async () =>
   finishPoll();
   await h.flush();
   assert.equal(checkbox.checked, false);
+  assert.equal(workerCheckbox.checked, true);
 });
 
 test('polling z tymi samymi danymi nie przebudowuje list ani szczegółów', async () => {

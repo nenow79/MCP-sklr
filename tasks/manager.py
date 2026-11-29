@@ -103,7 +103,7 @@ class _Ctx:
     on_trust: Optional[Callable[[], None]] = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     decision: str = ""
-    original_decision: str = ""  # decyzja ręczna przed normalizacją, tylko w RAM
+    original_decision: str = ""  # źródłowa decyzja przed normalizacją, tylko w RAM
     confidential: bool = False
     external: bool = False
     authorized: bool = False  # zewnętrzne MCP bez okna zgody (profil zaufany); weryfikuje verify()
@@ -139,6 +139,7 @@ class TaskManager:
         self._workers = []
         self._stopped = False
         self._auto_approve_edits = False
+        self._auto_approve_worker_starts = False
         self._volatile = volatile_store if volatile_store is not None else VolatileResultStore()
         approval.bind(self.resolve_approval)
 
@@ -157,6 +158,16 @@ class TaskManager:
             self._auto_approve_edits = enabled
             return self._auto_approve_edits
 
+    @property
+    def auto_approve_worker_starts(self) -> bool:
+        with self._cond:
+            return self._auto_approve_worker_starts
+
+    def set_auto_approve_worker_starts(self, enabled: bool) -> bool:
+        with self._cond:
+            self._auto_approve_worker_starts = enabled
+            return self._auto_approve_worker_starts
+
     def submit_worker_start(self, request, *, roots):
         with self._cond:
             if self._worker_queue_start is None or not self._worker_queue_start.enabled:
@@ -166,19 +177,18 @@ class TaskManager:
                        'root': request.root_alias, 'model_label': request.variant.label}
             if request.research_scope is not None:
                 payload['mode'] = 'research'
-            task = self.submit(
+            return self.submit(
                 {'kind': 'worker_start', 'title': 'Start workera', 'sensitive': True,
                  'offer_trust': False, 'payload': payload},
                 lambda _: None, needs_approval=True,
+                _worker_start=(request, roots),
             )
-            self._ctx[task.id].worker_request = (request, roots)
-            return task
 
     def submit_worker_task(self, token, *, start_task_id, fields, executor, verify=None):
         integration = self._worker_queue_start
         if integration is None or not integration.enabled or self._sessions is None:
             raise TaskStateError('Delegacja jest niedostępna.')
-        fields = dict(fields, sensitive=True, offer_trust=False)
+        fields = dict(fields, offer_trust=False)
         if 'origin' in fields or fields.get('kind') == 'worker_start':
             raise TaskStateError('Niedozwolone pola zadania workera.')
         return self.submit(fields, executor, needs_approval=True, verify=verify,
@@ -189,7 +199,7 @@ class TaskManager:
                on_trust: Optional[Callable[[], None]] = None,
                *, allow_external_reapproval: bool = False,
                approval_preview: Optional[Dict[str, Any]] = None,
-               internal_maintenance=None, _worker_auth=None) -> Task:
+               internal_maintenance=None, _worker_auth=None, _worker_start=None) -> Task:
         with self._cond:
             if self._stopped:
                 raise TaskStateError("Menedżer zadań jest zatrzymany.")
@@ -207,7 +217,7 @@ class TaskManager:
             ticket = None
             if autopilot is not None and not maintenance and autopilot.engaged:
                 if _worker_auth is not None:
-                    raise TaskStateError('Zadanie workera wymaga ręcznej zgody.')
+                    raise TaskStateError('Zadania workera są niedostępne w Autopilocie.')
                 if (scope is None or scope.runtime.controller is not autopilot or not scope.queued
                         or scope.ticket is None or scope.submitted):
                     autopilot.stop('manual_required')
@@ -248,10 +258,16 @@ class TaskManager:
                        + len(self._store.list(TaskStatus.QUEUED, self._max_queued)))
             if pending >= self._max_queued:
                 raise QueueFullError(f"Kolejka pełna ({self._max_queued} zadań oczekuje).")
-            if (needs_approval and self._auto_approve_edits and _worker_auth is None
-                    and _eligible_for_edit_auto_approval(fields)):
+            auto_start = needs_approval and _worker_start is not None and self._auto_approve_worker_starts
+            auto_edit = (needs_approval and self._auto_approve_edits
+                         and (_worker_auth is None or fields.get("kind") == "file_write")
+                         and _eligible_for_edit_auto_approval(fields))
+            if auto_start or auto_edit:
                 fields = dict(fields, decision="auto_allow", decided_at=now_iso())
                 needs_approval = False
+            elif _worker_auth is not None:
+                # Zachowaj oznaczenie i zasady dotychczasowych ręcznych zgód workera.
+                fields = dict(fields, sensitive=True)
             status = TaskStatus.AWAITING_APPROVAL if needs_approval else TaskStatus.QUEUED
             # No executor/context/queue entry exists until association succeeds.
             # Separate SQLite stores: on partial failure keep a safe terminal
@@ -295,7 +311,10 @@ class TaskManager:
                 if self._sessions is None:
                     raise
                 raise TaskStateError("Sesja wstrzymana lub przypisanie zadania niedostępne.") from None
+            start_decision = "auto_allow" if auto_start else ""
             self._ctx[task.id] = _Ctx(executor=executor, verify=verify, on_trust=on_trust,
+                                      worker_request=_worker_start, decision=start_decision,
+                                      original_decision=start_decision,
                                       confidential=confidential, external=external,
                                       authorized=external and not needs_approval,
                                       allow_external_reapproval=allow_external_reapproval,

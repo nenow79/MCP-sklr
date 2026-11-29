@@ -59,7 +59,7 @@ def attach_worker_mcp(normal_app, *, integration, controller, manager, roots,
     @worker.tool
     def create_file(filepath: str, content: str, root: str, overwrite: bool = False,
                     description: str = '') -> dict:
-        """Propose a file write in the approved root; requires manual approval."""
+        """Propose a file write in the approved root. New non-sensitive files may be auto-approved by panel settings."""
         token = credential.get()
         origin = authenticate(token, root)
         if origin is None or origin.research_scope is not None:

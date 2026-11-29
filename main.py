@@ -323,8 +323,9 @@ def start_worker(root: str, brief: str, model: str = 'flash', *, mode: str = 'wr
 
     Dozwolone wartości model: flash, pro.
 
-    Zwraca task_id od razu. Start wymaga osobnego ręcznego Allow, bez Ufaj.
-    Domyślny tryb write wymaga roota rw. Zgłoszony zapis wymaga osobnego Allow.
+    Zwraca task_id od razu. Start wymaga ręcznego Allow lub włączonej w panelu
+    automatycznej zgody na start workerów. Nie ma opcji Ufaj.
+    Domyślny tryb write wymaga roota rw. Zapisy podlegają osobnej decyzji.
     Research wymaga istniejącego względnego podkatalogu (subpath) i udostępnia
     workerowi tylko odczyt i wyszukiwanie w tym podkatalogu.
     W briefie nie umieszczaj sekretów ani poufnych wyników.

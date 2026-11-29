@@ -1,4 +1,4 @@
-"""Niezmienny opis startu przygotowywanego do ręcznej zgody."""
+"""Niezmienny opis startu przygotowywanego do zatwierdzenia."""
 from dataclasses import dataclass, field
 from pathlib import Path
 

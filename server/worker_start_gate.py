@@ -1,13 +1,13 @@
 """Bramka startu workera: czysta funkcja, bez I/O i bez podpięcia do kolejki.
 
-Wywołujący (przyszła integracja) podaje fakty z zaufanego kodu serwera, nie
+Wywołujący podaje fakty z zaufanego kodu serwera, nie
 z MCP ani od klienta. Zwracany jest krótki powód odmowy ze stałej listy
 albo None, gdy start wolno poświadczyć. Wartości wejściowe nie trafiają do
 powodu, więc nie przeciekają do logów.
 
 TaskManager.resolve_approval zamienia trust na allow, gdy zadanie jest
-sensitive albo bez offer_trust. Dlatego oprócz decyzji po normalizacji
-wymagamy oryginalnego allow z kontekstu zadania w RAM.
+sensitive albo bez offer_trust. Dlatego wymagamy spójnego allow albo
+auto_allow, potwierdzonego źródłową decyzją w kontekście zadania w RAM.
 """
 from typing import Optional
 
@@ -47,7 +47,8 @@ def start_denial(
         return "kind"
     if sensitive is not True or offer_trust is not False:
         return "not-confidential"
-    if original_decision != "allow" or task_decision != "allow" or ctx_decision != "allow":
+    if (original_decision not in ("allow", "auto_allow")
+            or task_decision != original_decision or ctx_decision != original_decision):
         return "decision"
     if autopilot is not False:
         return "autopilot"

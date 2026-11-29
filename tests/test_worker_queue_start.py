@@ -77,7 +77,8 @@ def test_queued_worker_start_requires_live_manual_approval_and_pinned_source(tmp
         assert manager.get(task.id).status in {TaskStatus.FAILED, TaskStatus.CANCELLED}
 
 
-def test_worker_start_preview_matches_dispatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize('scenario', ['manual', 'automatic', 'auto-paused', 'auto-hash-mismatch'])
+def test_worker_start_preview_matches_dispatch(tmp_path, monkeypatch, scenario):
     from types import SimpleNamespace
     from server.worker_queue_start import WorkerQueueStart
     from server.worker_start_request import prepare_worker_start_request
@@ -100,13 +101,35 @@ def test_worker_start_preview_matches_dispatch(tmp_path, monkeypatch):
     manager = TaskManager(TaskStore(tmp_path / 'tasks-test.db'), ApprovalService(),
                           session_controller=sessions, worker_queue_start=integration)
     monkeypatch.setattr(manager, '_ensure_workers', lambda: None)
+    manager.set_auto_approve_edits(True)
+    old = manager.submit_worker_start(request, roots=roots)
+    automatic = scenario != 'manual'
+    if automatic:
+        manager.set_auto_approve_worker_starts(True)
     task = manager.submit_worker_start(request, roots=roots)
     pending = manager.get(task.id)
-    assert pending.status == TaskStatus.AWAITING_APPROVAL
+    assert manager.get(old.id).status == TaskStatus.AWAITING_APPROVAL
     assert pending.payload['brief'] == brief
     assert pending.payload['workdir'] == str(tmp_path.resolve())
-    manager.resolve_approval(task.id, 'allow')
+    if automatic:
+        assert pending.status == TaskStatus.QUEUED
+        assert pending.decision == 'auto_allow'
+        assert pending.decided_at
+        manager.set_auto_approve_worker_starts(False)
+        assert manager.submit_worker_start(request, roots=roots).status == TaskStatus.AWAITING_APPROVAL
+    else:
+        assert pending.status == TaskStatus.AWAITING_APPROVAL
+        manager.resolve_approval(task.id, 'allow')
+    if scenario == 'auto-paused':
+        sessions.worker_start_admission.side_effect = SessionBlocked('paused')
+    elif scenario == 'auto-hash-mismatch':
+        path.write_bytes(b'# changed after auto-approval\n')
     manager._run(task.id)
+    if scenario in {'auto-paused', 'auto-hash-mismatch'}:
+        registry.issue.assert_not_called()
+        launch.assert_not_called()
+        assert manager.get(task.id).status == TaskStatus.FAILED
+        return
     assert manager.get(task.id).status == TaskStatus.DONE
     launch.assert_called_once()
     assert launch.call_args.kwargs['brief'] == pending.payload['brief']

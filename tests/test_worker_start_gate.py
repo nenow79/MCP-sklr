@@ -1,4 +1,4 @@
-"""Bramka startu workera: poświadczenie tylko po rzeczywistym ręcznym allow.
+"""Bramka startu workera wymaga potwierdzonej decyzji serwera.
 
 Fakty pochodzą z zaufanego kodu serwera (Task, kontekst kolejki, sesja).
 TaskManager zamienia trust na allow, gdy zadanie jest sensitive lub bez
@@ -36,6 +36,12 @@ def facts(gate):
 
 def test_manual_allow_with_all_conditions_is_permitted(gate, facts):
     assert gate.start_denial(**facts) is None
+
+
+@pytest.mark.parametrize('original', ['auto_allow', 'trust', None])
+def test_auto_allow_requires_matching_server_decision(gate, facts, original):
+    facts.update(task_decision='auto_allow', ctx_decision='auto_allow', original_decision=original)
+    assert gate.start_denial(**facts) == (None if original == 'auto_allow' else 'decision')
 
 
 @pytest.mark.parametrize(

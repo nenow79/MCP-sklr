@@ -201,12 +201,18 @@ def test_session_exchange_requires_origin(env):
 
 # --- lista i szczegóły ---
 
-def test_auto_approve_edits_setting_requires_panel_session_and_origin(env):
-    url = "/api/tasks/auto-approve-edits"
+@pytest.mark.parametrize("setting, other", [
+    ("auto_approve_edits", "auto_approve_worker_starts"),
+    ("auto_approve_worker_starts", "auto_approve_edits"),
+])
+def test_auto_approve_setting_requires_panel_session_and_origin(env, setting, other):
+    url = f"/api/tasks/{setting.replace('_', '-')}"
 
     def current():
         response = env.client.get("/api/tasks", headers=env.read_headers)
-        return response.json()["data"]["auto_approve_edits"]
+        data = response.json()["data"]
+        assert data[other] is False
+        return data[setting]
 
     assert current() is False
     assert env.client.post(url, headers={"Origin": ORIGIN}, json={"enabled": True}).status_code == 401
@@ -216,7 +222,7 @@ def test_auto_approve_edits_setting_requires_panel_session_and_origin(env):
     for enabled in (True, False):
         response = env.client.post(url, headers=env.headers, json={"enabled": enabled})
         assert response.status_code == 200
-        assert response.json()["data"]["auto_approve_edits"] is enabled
+        assert response.json()["data"][setting] is enabled
         assert current() is enabled
 
 
